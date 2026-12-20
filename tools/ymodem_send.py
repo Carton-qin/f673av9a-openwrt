@@ -76,14 +76,18 @@ def send_packet(fd: int, seq: int, payload: bytes, use_1k: bool = True, retries:
     frame = bytes([hdr_b, seq & 0xFF, (~seq) & 0xFF]) + payload + struct.pack('>H', crc)
     for attempt in range(retries):
         write_all(fd, frame)
-        resp = read_byte(fd, 5.0)
-        if resp == ACK:
-            return
-        if resp == CAN:
-            raise RuntimeError(f'Receiver cancelled at seq {seq}')
-        # Ignore stray 'C' after header or retry on NAK/timeout
+        end = time.time() + 5.0
+        while time.time() < end:
+            resp = read_byte(fd, min(1.0, max(0.05, end - time.time())))
+            if resp == ACK:
+                return
+            if resp == NAK:
+                break
+            if resp == CAN:
+                raise RuntimeError(f'Receiver cancelled at seq {seq}')
+            # Ignore stray bytes (e.g., extra 'C' or echoed banner) and keep waiting
         if attempt == retries - 1:
-            raise RuntimeError(f'Failed at seq {seq}, last resp={resp}')
+            raise RuntimeError(f'Failed at seq {seq}, retries exhausted')
 
 def ymodem_send(port: str, addr: str, filepath: str, ctrl_baud: int = 115200, xfer_baud: int = 115200) -> str:
     data = open(filepath, 'rb').read()
@@ -102,6 +106,17 @@ def ymodem_send(port: str, addr: str, filepath: str, ctrl_baud: int = 115200, xf
             set_baud(fd, xfer_baud)
             time.sleep(0.2)
             write_all(fd, b'\r')
+            # Wait for the Ready banner first so we don't match stray bytes
+            buf = bytearray()
+            deadline = time.time() + 10.0
+            while time.time() < deadline and b'Ready for binary' not in buf:
+                r, _, _ = select.select([fd], [], [], 0.2)
+                if r:
+                    d = os.read(fd, 4096)
+                    if d:
+                        buf.extend(d)
+            if b'Ready for binary' not in buf:
+                raise RuntimeError(f'Missing Ready banner at {xfer_baud}: {buf!r}')
         else:
             write_all(fd, f'loady {addr}\r'.encode())
         if not wait_for_c(fd, 15.0):
