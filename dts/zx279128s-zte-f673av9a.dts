@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * ZTE ZXHN F673AV9a (HW V9.0, China Mobile GPON ONT) — Phase 1 RAM-boot DTS
+ *
+ * Verified directly on hardware (2026-12-21):
+ *   SoC       : Sanechips / ZTE ZX279128S (cpuid=27912810, dual Cortex-A9)
+ *   RAM       : 512 MiB DDR3 (SK hynix H5TQ4G63EFR-RDC, 0x40000000..0x5fffffff)
+ *   Flash     : 256 MiB 3.3V Micron SPI-NAND (ID 2c-24-2c, 2 KiB page, 128 KiB erase, 0 bad blocks)
+ *   Wi-Fi 2.4G: MediaTek MT7603EN (observed on PCB D1A4)
+ *   Wi-Fi 5G  : under heatsink (to be identified via lspci on first initramfs boot)
+ *   Ethernet  : 4x integrated GbE PHYs at MDIO 0x0a..0x0d (OUI 0x212E54, Model 0x03, Rev 0x01)
+ *   Bootloader: U-Boot 2021.01 (V2.2.0P2N19, Non-Secure Boot, UART0 115200 8N1 fully interactive)
+ *
+ * SAFETY: All SPI-NAND partitions are marked read-only in this Phase 1 initramfs
+ * DTS so we can back up the entire 256 MiB flash losslessly without any write risk.
+ */
+
+/dts-v1/;
+
+#include "zte/zx279128s.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "ZTE ZXHN F673AV9a";
+	compatible = "zte,zxhn-f673av9a", "zte,zx279128s";
+
+	aliases {
+		ethernet0 = &gmac;
+		serial0 = &serial0;
+		serial1 = &serial1;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyAMA0,115200n8";
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x20000000>; /* 512 MiB DDR3 */
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Kernel log/oops records preserved below the PP reserved region */
+		ramoops@5d900000 {
+			compatible = "ramoops";
+			reg = <0x5d900000 0x100000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			ecc-size = <16>;
+		};
+
+		/* Top 38 MiB reserved by stock ZX279128S firmware for packet processor */
+		pp@5da00000 {
+			reg = <0x5da00000 0x2600000>;
+			no-map;
+		};
+	};
+};
+
+&l2cc {
+	zte,l2c-io-read-lock;
+};
+
+&serial0 {
+	status = "okay";
+};
+
+&serial1 {
+	status = "okay";
+};
+
+&mdio {
+	status = "okay";
+
+	phy10: ethernet-phy@a {
+		reg = <10>;
+	};
+
+	phy11: ethernet-phy@b {
+		reg = <11>;
+	};
+
+	phy12: ethernet-phy@c {
+		reg = <12>;
+	};
+
+	phy13: ethernet-phy@d {
+		reg = <13>;
+	};
+};
+
+/*
+ * All 4 integrated GbE PHYs are exposed as lan1..lan4 during Phase 1 initramfs
+ * so any port can be used for flash backup and mapping verification.
+ * Exact chassis LAN1..LAN4 <-> phy10..phy13 order will be verified live.
+ */
+&gmac {
+	status = "okay";
+};
+
+&gmac_port0 {
+	label = "lan1";
+	phy-handle = <&phy10>;
+	phy-mode = "internal";
+	status = "okay";
+};
+
+&gmac_port1 {
+	label = "lan2";
+	phy-handle = <&phy11>;
+	phy-mode = "internal";
+	status = "okay";
+};
+
+&gmac_port2 {
+	label = "lan3";
+	phy-handle = <&phy12>;
+	phy-mode = "internal";
+	status = "okay";
+};
+
+&gmac_port3 {
+	label = "lan4";
+	phy-handle = <&phy13>;
+	phy-mode = "internal";
+	status = "okay";
+};
+
+&gmac_port4 {
+	status = "disabled";
+};
+
+/*
+ * Vendor DTS lists reset-gpio = <&gpio3 4 0 &gpio3 6 0> on pcie0/pcie1;
+ * Phase 1 enables both controllers to probe exact Wi-Fi PCIe IDs via lspci.
+ */
+&pcie0 {
+	reset-gpios = <&gpio3 4 GPIO_ACTIVE_LOW>;
+	status = "okay";
+};
+
+&pcie1 {
+	reset-gpios = <&gpio3 6 GPIO_ACTIVE_LOW>;
+	status = "okay";
+};
+
+&usb {
+	status = "okay";
+	snps,usb2-lpm-disable;
+	snps,dis_u2_susphy_quirk;
+	snps,dis_u3_susphy_quirk;
+	snps,dis_enblslpm_quirk;
+};
+
+&spifc {
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+		spi-rx-bus-width = <1>;
+		spi-tx-bus-width = <1>;
+
+		/*
+		 * Exact 256 MiB partition map from F673AV9a U-Boot mtdparts / vendor DTB part@256.
+		 * Overlapping whole-flash/rootfs0/rootfs1 aliases omitted; final 1 MiB exposed
+		 * as "reserved" so every byte of 0x00000000..0x10000000 is dumpable.
+		 * ALL partitions marked read-only for Phase 1 safety.
+		 */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x00000000 0x00200000>;
+				read-only;
+			};
+
+			partition@200000 {
+				label = "others";
+				reg = <0x00200000 0x00400000>;
+				read-only;
+			};
+
+			partition@600000 {
+				label = "parameter-tags";
+				reg = <0x00600000 0x00400000>;
+				read-only;
+			};
+
+			partition@a00000 {
+				label = "wlan";
+				reg = <0x00a00000 0x00400000>;
+				read-only;
+			};
+
+			partition@e00000 {
+				label = "usercfg";
+				reg = <0x00e00000 0x00800000>;
+				read-only;
+			};
+
+			partition@1600000 {
+				label = "middleware";
+				reg = <0x01600000 0x00400000>;
+				read-only;
+			};
+
+			partition@1a00000 {
+				label = "kernel1";
+				reg = <0x01a00000 0x02000000>;
+				read-only;
+			};
+
+			partition@3a00000 {
+				label = "kernel2";
+				reg = <0x03a00000 0x02000000>;
+				read-only;
+			};
+
+			partition@5a00000 {
+				label = "osgi1";
+				reg = <0x05a00000 0x03200000>;
+				read-only;
+			};
+
+			partition@8c00000 {
+				label = "osgi2";
+				reg = <0x08c00000 0x03200000>;
+				read-only;
+			};
+
+			partition@be00000 {
+				label = "plugin_data";
+				reg = <0x0be00000 0x04100000>;
+				read-only;
+			};
+
+			partition@ff00000 {
+				label = "reserved";
+				reg = <0x0ff00000 0x00100000>;
+				read-only;
+			};
+		};
+	};
+};

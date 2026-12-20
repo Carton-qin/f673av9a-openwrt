@@ -1,0 +1,154 @@
+name: Build F673AV9a Phase 1 initramfs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'dts/**'
+      - 'config/**'
+      - 'files/**'
+      - '.github/workflows/build-initramfs.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: f673av9a-initramfs-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENWRT_REPO: https://github.com/Zlion-Y/openwrt-sanechips-mirror.git
+  OPENWRT_BRANCH: pr-zte-zxhn-h3600
+  OPENWRT_SHA: db8b8d4130457dbe46558a7cea872dd2dae539e6
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout F673AV9a overlay
+        uses: actions/checkout@v4
+
+      - name: Install OpenWrt build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk gcc-multilib gettext git \
+            libncurses-dev libssl-dev python3 python3-setuptools rsync swig \
+            unzip zlib1g-dev file wget curl busybox libelf-dev xsltproc zstd
+
+      - name: Clone pinned OpenWrt sanechips base
+        run: |
+          git clone --depth 1 --branch "$OPENWRT_BRANCH" "$OPENWRT_REPO" "$RUNNER_TEMP/openwrt"
+          CURRENT_SHA="$(git -C "$RUNNER_TEMP/openwrt" rev-parse HEAD)"
+          echo "Base HEAD: $CURRENT_SHA"
+          if [ "$CURRENT_SHA" != "$OPENWRT_SHA" ]; then
+            echo "Fetching full history for pinned SHA $OPENWRT_SHA"
+            git -C "$RUNNER_TEMP/openwrt" fetch --depth 50 origin "$OPENWRT_SHA"
+            git -C "$RUNNER_TEMP/openwrt" checkout "$OPENWRT_SHA"
+          fi
+
+      - name: Inject F673AV9a DTS, image target, and safe initramfs defaults
+        run: |
+          OW="$RUNNER_TEMP/openwrt"
+          cp dts/zx279128s-zte-f673av9a.dts "$OW/target/linux/sanechips/dts/"
+
+          # Append Device/zte_zxhn-f673av9a stanza right before $(eval $(call BuildImage))
+          python3 - "$OW/target/linux/sanechips/image/Makefile" <<'PY'
+          import sys
+          p = sys.argv[1]
+          txt = open(p).read()
+          stanza = '''
+          define Device/zte_zxhn-f673av9a
+            DEVICE_VENDOR := ZTE
+            DEVICE_MODEL := ZXHN F673AV9a
+            DEVICE_VARIANT := V9.0
+            DEVICE_DTS := zx279128s-zte-f673av9a
+            KERNEL_SIZE := 5120k
+            DEVICE_PACKAGES := pciutils kmod-usb3 kmod-usb-dwc3-generic-plat \\
+          \tkmod-usb-storage kmod-fs-vfat nand-utils ip-full
+            IMAGES := sysupgrade.bin
+            IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+          endef
+          TARGET_DEVICES += zte_zxhn-f673av9a
+
+          '''
+          marker = '$(eval $(call BuildImage))'
+          assert marker in txt, 'BuildImage marker not found'
+          txt = txt.replace(marker, stanza + marker, 1)
+          open(p, 'w').write(txt)
+          PY
+
+          # Copy safe network defaults (no DHCP server, all 4 ports in lan bridge)
+          mkdir -p "$OW/files/etc/uci-defaults"
+          cp files/etc/uci-defaults/99-f673av9a-initramfs "$OW/files/etc/uci-defaults/"
+          chmod 755 "$OW/files/etc/uci-defaults/99-f673av9a-initramfs"
+
+          # Verify board.d uses all 4 ports safely
+          cat > "$OW/target/linux/sanechips/base-files/etc/board.d/02_network" <<'SH'
+          #!/bin/sh
+          . /lib/functions/uci-defaults.sh
+          board_config_update
+          case "$(board_name)" in
+          zte,zxhn-f673av9a)
+              ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+              ;;
+          *)
+              ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
+              ;;
+          esac
+          board_config_flush
+          exit 0
+          SH
+          chmod 755 "$OW/target/linux/sanechips/base-files/etc/board.d/02_network"
+
+      - name: Update and install feeds
+        working-directory: ${{ runner.temp }}/openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure initramfs build
+        working-directory: ${{ runner.temp }}/openwrt
+        run: |
+          cp "$GITHUB_WORKSPACE/config/f673av9a-initramfs.config" .config
+          make defconfig
+          grep -E 'CONFIG_TARGET_sanechips|CONFIG_TARGET_ROOTFS_INITRAMFS|f673av9a' .config
+
+      - name: Download sources
+        working-directory: ${{ runner.temp }}/openwrt
+        run: make -j$(nproc) download V=s || make -j1 download V=s
+
+      - name: Build OpenWrt initramfs uImage
+        working-directory: ${{ runner.temp }}/openwrt
+        run: |
+          set -o pipefail
+          make -j$(nproc) V=s 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            echo "Parallel build failed, retrying with -j1 for clear error..."
+            make -j1 V=s 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+            exit 1
+          }
+
+      - name: Stage build artifacts
+        run: |
+          mkdir -p out
+          find "$RUNNER_TEMP/openwrt/bin/targets/sanechips/generic" -maxdepth 2 -type f -exec cp '{}' out/ \;
+          cp "$RUNNER_TEMP/openwrt/.config" out/build.config
+          (cd out && ls -la && sha256sum * > SHA256SUMS)
+          test -n "$(find out -name '*f673av9a*initramfs*.uImage' -print -quit)"
+
+      - name: Upload initramfs artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: f673av9a-initramfs-${{ github.run_id }}
+          path: out/
+          retention-days: 30
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f673av9a-buildlog-${{ github.run_id }}
+          path: ${{ runner.temp }}/build.log
+          retention-days: 7
