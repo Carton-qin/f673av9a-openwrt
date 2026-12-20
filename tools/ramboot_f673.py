@@ -15,7 +15,7 @@ import ymodem_send as ym
 
 PORT = '/dev/cu.usbserial-1130'
 LOAD_ADDR = 0x4C000000
-FDT_ADDR = 0x48000000
+FDT_ADDR = 0x4D000000  # Clear of both loaded uImage (0x4c000000..0x4c7a2000) and kernel (0x48008000+)
 
 
 def ensure_uboot_prompt(port: str, timeout: float = 300.0) -> None:
@@ -36,6 +36,8 @@ def ensure_uboot_prompt(port: str, timeout: float = 300.0) -> None:
                 chunk = os.read(fd, 4096)
                 if chunk:
                     buf.extend(chunk)
+                    if len(buf) > 4096:
+                        del buf[:-4096]
                     sys.stdout.write(chunk.decode('latin-1', errors='replace'))
                     sys.stdout.flush()
                     if b'Hit any key' in buf or b'stop autoboot' in buf:
@@ -50,12 +52,13 @@ def ensure_uboot_prompt(port: str, timeout: float = 300.0) -> None:
                         if b'=>' in tail:
                             print('\nCaught U-Boot prompt!', flush=True)
                             return
+                        buf.clear()
         raise RuntimeError('Timed out waiting for U-Boot prompt')
     finally:
         os.close(fd)
 
 
-def run(uimage_path: str, log_path: str, baud: int = 460800) -> None:
+def run(uimage_path: str, log_path: str, baud: int = 460800, wait_timeout: float = 300.0) -> None:
     data = open(uimage_path, 'rb').read()
     exp_crc = zlib.crc32(data) & 0xFFFFFFFF
     dtb_off = data.rfind(b'\xd0\x0d\xfe\xed')
@@ -67,7 +70,7 @@ def run(uimage_path: str, log_path: str, baud: int = 460800) -> None:
     print(f'uImage: {len(data)} bytes (0x{len(data):x}), crc32={exp_crc:08x}')
     print(f'DTB:    off=0x{dtb_off:x} (src=0x{dtb_src:x}), size=0x{dtb_sz:x} ({dtb_sz} bytes)')
 
-    ensure_uboot_prompt(PORT)
+    ensure_uboot_prompt(PORT, wait_timeout)
 
     t0 = time.time()
     out = ym.ymodem_send(PORT, f'0x{LOAD_ADDR:x}', uimage_path, 115200, baud)
@@ -119,6 +122,11 @@ def run(uimage_path: str, log_path: str, baud: int = 460800) -> None:
 
 if __name__ == '__main__':
     if len(sys.argv) < 3:
-        print(f'Usage: {sys.argv[0]} <f673.uImage> <openwrt_ramboot.log> [baud]')
+        print(f'Usage: {sys.argv[0]} <f673.uImage> <openwrt_ramboot.log> [baud] [wait_timeout_s]')
         sys.exit(1)
-    run(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 460800)
+    run(
+        sys.argv[1],
+        sys.argv[2],
+        int(sys.argv[3]) if len(sys.argv) > 3 else 460800,
+        float(sys.argv[4]) if len(sys.argv) > 4 else 300.0,
+    )
