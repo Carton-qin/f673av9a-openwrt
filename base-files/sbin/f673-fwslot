@@ -3,8 +3,9 @@
 # Dual-slot boot selector for ZTE ZXHN F673AV9a ("others" partition @ 0x00200000).
 # Preserves USERNAME, USERPASSWD, and all trailing vendor key=value fields verbatim!
 
-set -eu
+set -e
 
+IPKG_INSTROOT="${IPKG_INSTROOT:-}"
 . /lib/functions.sh
 
 cmd="${1:-status}"

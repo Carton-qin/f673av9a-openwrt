@@ -1,14 +1,26 @@
 # OpenWrt for ZTE ZXHN F673AV9a (ZX279128S)
 
-Experimental OpenWrt (`sanechips` target, Linux 6.18) bring-up repository for the **ZTE ZXHN F673AV9a** (HW V9.0, China Mobile GPON ONT).
+Dual-slot persistent OpenWrt (`sanechips` target, Linux 6.18.55) port for the **ZTE ZXHN F673AV9a** (HW V9.0, `vid = 0x67` / `103`, China Mobile GPON ONT), leaving stock firmware untouched in Slot 1 (`kernel2`) for instant rollback and GPON fallback.
 
-## Hardware Verified on Live Board
-- **SoC**: Sanechips / ZTE `ZX279128S` (`cpuid=27912810`, dual Cortex-A9 @ 1 GHz)
-- **RAM**: 512 MiB DDR3 (`SK hynix H5TQ4G63EFR-RDC`, `0x40000000..0x5fffffff`, top 38 MiB reserved for PP)
-- **Flash**: 256 MiB 3.3V Micron SPI-NAND (`ID 2c-24-2c`, 128 KiB eraseblock, 2 KiB page, 128 OOB, 0 bad blocks)
-- **Ethernet**: 4× integrated GbE PHYs (`MDIO 0x0a..0x0d`, `OUI 0x212E54`, `Model 0x03`, `Rev 0x01`)
-- **Wi-Fi**: 2.4 GHz `MT7603EN` (verified on PCB); 5 GHz under heatsink (TBD via `lspci`)
-- **Bootloader**: `U-Boot 2021.01 (V2.2.0P2N19)`, **Non-Secure Boot**, interactive UART0 (`115200 8N1`)
+## Verified Hardware Status (Live Slot 0 Boot)
+- **SoC / SMP**: Sanechips / ZTE `ZX279128S` (`cpuid=27912810`, dual Cortex-A9 @ 1 GHz, **2 CPUs online**, `2000.00 BogoMIPS`)
+- **RAM**: 512 MiB DDR3 (`SK hynix H5TQ4G63EFR-RDC`, ~468 MiB usable after 38 MiB PP + 1 MiB `ramoops` reservation)
+- **Flash**: 256 MiB 3.3V Micron SPI-NAND (`ID 2c-24-2c`, 128 KiB block, 2 KiB page, 128 OOB, 0 bad blocks)
+- **Bootloader**: `U-Boot 2021.01 (V2.2.0P2N19)`, Non-Secure Boot, `CMCC_K419` `0x140` header + FIT (`conf@128s`) + JFFS2 marker
+- **Persistent Overlay**: Writable JFFS2 `rootfs_data` (`19.1 MiB`, auto-split past `total_sz = 0xce0000` so `kernel1` CRC32 stays immutable) using on-die ECC in-data cleanmarker patches (`029`/`030`)
+- **Ethernet**: 4× integrated GbE PHYs (`MDIO 0x0a..0x0d`, chassis `LAN1` = `lan4` / `phy13` @ `1Gbps/Full`)
+- **Wi-Fi**:
+  - `radio0` (`0001:01:00.0`): MediaTek **`MT7603EN`** (`14c3:7603`, 2.4 GHz `HT20`, `kmod-mt7603`, `/wlan/caldata` 512 B)
+  - `radio1` (`0000:01:00.0`): MediaTek **`MT7663EN` / `MT7613`** (`14c3:7663`, 5 GHz `VHT80`, `kmod-mt7615e` + `kmod-mt7663-firmware-ap`, `/wlan/caldata5g` 1536 B)
+  - Factory MACs are read dynamically from `/tagparam/paramtag` (`TAGH0201`, `0x1a..0x6e`) at boot.
+- **USB**: USB 2.0/3.0 host (`dwc3 @ 0x09100000`, `xhci-hcd`, `usb-storage`, `vfat`/`ext4`)
+- **LEDs & Buttons**: 12 active-low `gpio-leds` + polled `gpio-keys-polled` (`reset`, `wlan`, `wps`)
+- **Web UI & PPPoE**: Chinese LuCI (`http://192.168.100.250/`), `dropbear` SSH, `ppp`, `ppp-mod-pppoe`, `luci-proto-ppp`, `kmod-nft-offload`
+
+## Known Limitations
+- **Native GPON optical uplink / OMCI dialing is NOT supported in OpenWrt**: `OP_TXPOWER_ON` (`<&gpio3 2>`) is held LOW/OFF via `gpio-hog`. See [docs/gpon-ponwrt-notes.md](docs/gpon-ponwrt-notes.md). Use Stock Slot 1 (`kernel2`) whenever GPON optical registration is needed.
+- **Soft `reboot` in initial Phase 2 flashed build (`89400e2`)**: `crm1` omitted the `syscon-reboot` child node, so `reboot` halts instead of resetting (power-cycle works cleanly). This node has already been added in `dts/zx279128s-zte-f673av9a.dts` for the next rebuild.
+- **`mt7603e` MAC**: `0001:01:00.0` currently falls back to a random MAC during probe while `mt7663` applies the patched `paramtag` MAC; Wi-Fi AP MAC can also be explicitly set in LuCI / `/etc/config/wireless`.
 
 ## UART Pinout (`X2`, 3.3V Logic, `115200 8N1`)
 Counting from bottom square pad `1`:
@@ -17,30 +29,42 @@ Counting from bottom square pad `1`:
 3. `RX` (connect to USB-TTL `TXD`)
 4. `GND` (connect to USB-TTL `GND`)
 
-## Phase 1: Safe RAM-Boot `initramfs` (Zero Flash Writes)
-All 12 non-overlapping SPI-NAND partitions covering `0x00000000..0x10000000` are marked `read-only;` in Phase 1.
-The `initramfs` image uses `uImage-ramboot` load/entry address `0x48008000` so it never collides with U-Boot Ethernet DMA buffers (`0x41000000` / `0x41800000`).
+## Network Defaults & Ethernet WAN PPPoE Setup
+To avoid conflicting with an upstream home router (`192.168.100.1`), OpenWrt ships with:
+- All 4 ports bridged on `br-lan` at **`192.168.100.250/24`** (gateway/DNS `192.168.100.1`)
+- DHCP server **disabled** (`dhcp.lan.ignore='1'`)
+- Wi-Fi AP interfaces **disabled** by default (configure SSID/password in LuCI before enabling)
 
-### Booting from U-Boot (after build artifact downloaded)
-1. On macOS/Linux:
-   ```bash
-   sudo python3 tools/tftp_serve.py f673av9a-initramfs.uImage
-   ```
-2. In U-Boot (`=>`):
-   ```text
-   setenv ipaddr 192.168.100.250
-   setenv serverip 192.168.100.102
-   tftpboot 0x4c000000 f673av9a-initramfs.uImage
-   bootm 0x4c000000
-   ```
-3. Once booted, dump all 256 MiB of Flash read-only over Ethernet before attempting any Flash writes.
+To turn the device into a standalone **Ethernet WAN PPPoE router** (connecting WAN to another modem/bridge):
+1. Remove one port (e.g. `lan1` or `lan4` — note chassis `LAN1` is currently `lan4`) from `br-lan` in **LuCI → 网络 → 接口 → 设备**.
+2. Create a new `wan` interface using **PPPoE** protocol with your broadband username/password, and assign it to the `wan` firewall zone.
+3. Change `lan` IP (e.g. to `192.168.1.1`) and re-enable DHCP on `lan` once disconnected from the upstream router's LAN.
 
-## Roadmap
-- **Phase 1**: RAM-boot `initramfs`, verify serial/Ethernet/SPI-NAND/PCIe/USB, full 256 MiB backup, identify 5G Wi-Fi ID & extract vendor DTB/GPIO/`.ko` modules.
-- **Phase 2**: Persistent dual-slot OpenWrt (`kernel1` @ `0x01a00000`, keeping stock `kernel2` @ `0x03a00000` untouched) with verified `0x140` header packer, `MT7603EN` + 5G Wi-Fi drivers, LEDs/keys, and PPE/IDM offload.
-- **Phase 3 (PonWrt research)**: Analyze vendor PON `.ko` modules & OMCI stack to evaluate GPON/OMCI integration following `pbs05/openwrt-pon-userspace` / `OpenXpon` architecture.
+## Dual-Slot Switching & Rollback
+```sh
+# Check active slot, headers, and masked selector
+f673-fwslot status
+
+# Switch back to untouched Stock China Mobile V2.2.0P2N3 (Slot 1 / kernel2)
+f673-fwslot switch stock
+# (then power-cycle, or reboot once syscon-reboot build is flashed)
+
+# Switch back to OpenWrt (Slot 0 / kernel1)
+f673-fwslot switch openwrt
+```
+`f673-fwslot` preserves `USERNAME`, `USERPASSWD`, and all trailing vendor fields in `others`.
+
+## Build & Tools
+- `tools/pack_f673av9a.py`: Packs/verifies the `0x140` container header + FIT (`.itb`) + JFFS2 marker + SquashFS `rootfs` (`selftest` verified against real `mtd6`/`mtd7` dumps).
+- `tools/flash_slot0.py`: Safe Slot 0 flasher with pre/post SHA256 read-back verification and strict `/proc/mtd` layout enforcement.
+- `tools/ymodem_send.py` & `tools/ramboot_f673.py`: Zero-`sudo` YMODEM-1K (`460800`) RAM-boot helpers.
+- `.github/workflows/build-phase2.yml`: Reproducible GitHub Actions build pinned to `Zlion-Y/openwrt-sanechips-mirror` (`db8b8d4`).
+
+## Privacy Notice
+Never commit `backup_256m/`, `*.bin`, `*.cfg`, serial numbers, MAC addresses, or `others` `USERPASSWD` values.
 
 ## Credits
 - `Zlion-Y/openwrt-sanechips-mirror` (`pr-zte-zxhn-h3600`, OpenWrt PR #25469 by Navid Ghahremani)
-- `Zlion-Y/zte-e2631-openwrt` & `JingAr87/fantastic-goggles` (F6600P)
-- `pbs05/ponwrt` (PonWrt userspace/LuCI architecture reference)
+- `Zlion-Y/zte-e2631-openwrt` (patches `029`/`030`/`031`)
+- `JingAr87/fantastic-goggles` (F6600P `crm1` PCIe PHY & `base-files` reference)
+- `pbs05/ponwrt` (Stage-3 PonWrt/OMCI architecture reference)

@@ -15,7 +15,7 @@ import ymodem_send as ym
 
 PORT = '/dev/cu.usbserial-1130'
 LOAD_ADDR = 0x4C000000
-FDT_ADDR = 0x4D000000  # Clear of both loaded uImage (0x4c000000..0x4c7a2000) and kernel (0x48008000+)
+FDT_ADDR = 0x50000000  # 64 MiB clear of LOAD_ADDR and well below ramoops@5d900000
 
 
 def ensure_uboot_prompt(port: str, timeout: float = 300.0) -> None:
