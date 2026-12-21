@@ -34,6 +34,8 @@ This document records the optical/PON hardware and vendor firmware assets discov
 4. **Live optical testing prerequisite**: Validating PLOAM states (O1–O5), burst-mode laser timing, dying-gasp, and OMCI provisioning requires a real fiber uplink or lab GPON OLT with strict optical safety controls (rogue ONU prevention!).
 
 ## Recommended Path for Future Stage-3 Work
+See the full clean-room register/module breakdown and Stage 3A–3E roadmap in [zx279128s-gpon-architecture.md](zx279128s-gpon-architecture.md).
+
 1. Keep Slot 1 (`kernel2`) intact as a live reference and fallback.
 2. Extract and document the `GN25L95` I2C init sequence and `serdes@9FE00000` register programming from the offline vendor backup (`bob_dev`, `optical_dev`, `gpondrv_dev`).
 3. Prototype a read-only optical telemetry driver (RX/TX power, bias current, temperature, LOS/LOF status) **before** ever asserting `OP_TXPOWER_ON`.
