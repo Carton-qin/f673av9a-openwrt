@@ -1,24 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /*
- * ZTE ZXHN F673AV9a (HW V9.0, China Mobile GPON ONT) — Phase 1 RAM-boot DTS
+ * ZTE ZXHN F673AV9a (HW V9.0, China Mobile GPON ONT, vid=0x67/103) — Phase 2 DTS
  *
- * Verified directly on hardware (2026-12-21):
- *   SoC       : Sanechips / ZTE ZX279128S (cpuid=27912810, dual Cortex-A9)
+ * Verified directly on hardware and from the full 256 MiB lossless flash backup:
+ *   SoC       : Sanechips / ZTE ZX279128S (cpuid=27912810, dual Cortex-A9 @ 1 GHz)
  *   RAM       : 512 MiB DDR3 (SK hynix H5TQ4G63EFR-RDC, 0x40000000..0x5fffffff)
- *   Flash     : 256 MiB 3.3V Micron SPI-NAND (ID 2c-24-2c, 2 KiB page, 128 KiB erase, 0 bad blocks)
- *   Wi-Fi 2.4G: MediaTek MT7603EN (observed on PCB D1A4)
- *   Wi-Fi 5G  : under heatsink (to be identified via lspci on first initramfs boot)
- *   Ethernet  : 4x integrated GbE PHYs at MDIO 0x0a..0x0d (OUI 0x212E54, Model 0x03, Rev 0x01)
- *   Bootloader: U-Boot 2021.01 (V2.2.0P2N19, Non-Secure Boot, UART0 115200 8N1 fully interactive)
+ *   Flash     : 256 MiB 3.3V Micron SPI-NAND (ID 2c-24-2c, 2 KiB page, 128 KiB erase)
+ *   Wi-Fi 2.4G: MediaTek MT7603EN (caldata 512 B, chip ID 0x7603)
+ *   Wi-Fi 5G  : MediaTek MT7663EN / MT7613 (caldata5g 1536 B, chip ID 0x7663)
+ *   Ethernet  : 4x integrated GbE PHYs at MDIO 0x0a..0x0d (chassis LAN1 == phy13/lan4)
+ *   USB       : USB 2.0 / 3.0 host (dwc3 @ 0x09100000)
+ *   Optical   : Semtech GN25L95 GPON BOSA (OP_TXPOWER_ON kept OFF/LOW in OpenWrt!)
+ *   Bootloader: U-Boot 2021.01 (V2.2.0P2N19, Non-Secure Boot, 0x140 header + FIT + JFFS2)
  *
- * SAFETY: All SPI-NAND partitions are marked read-only in this Phase 1 initramfs
- * DTS so we can back up the entire 256 MiB flash losslessly without any write risk.
+ * Dual-slot safety layout:
+ *   Slot 0 (kernel1 @ 0x01a00000, 32 MiB): OpenWrt ("kernel" 5 MiB + "rootfs" 27 MiB)
+ *   Slot 1 (kernel2 @ 0x03a00000, 32 MiB): Stock V2.2.0P2N3 (READ-ONLY rollback/GPON)
+ *   Overlay (osgi1  @ 0x05a00000, 50 MiB): OpenWrt writable JFFS2 "rootfs_data"
+ *     (kept outside kernel1 so U-Boot's payload CRC32 at 0x50 stays immutable)
  */
 
 /dts-v1/;
 
 #include "zte/zx279128s.dtsi"
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 
 / {
 	model = "ZTE ZXHN F673AV9a";
@@ -28,11 +35,21 @@
 		ethernet0 = &gmac;
 		serial0 = &serial0;
 		serial1 = &serial1;
+		led-boot = &led_power;
+		led-failsafe = &led_los;
+		led-running = &led_power;
+		led-upgrade = &led_pon;
 	};
 
 	chosen {
 		stdout-path = "serial0:115200n8";
 		bootargs = "console=ttyAMA0,115200n8";
+		/*
+		 * Stock zxboot passes root=/dev/mtdblockX ro rootfstype=jffs2 mem=512M;.
+		 * Appending overrides both root= and rootfstype= (last param wins) so
+		 * OpenWrt mounts SquashFS rootfs (mtd7) reliably on every boot.
+		 */
+		bootargs-append = " root=/dev/mtdblock7 ro rootfstype=squashfs";
 	};
 
 	memory@40000000 {
@@ -60,6 +77,192 @@
 			reg = <0x5da00000 0x2600000>;
 			no-map;
 		};
+	};
+
+	/*
+	 * All LEDs extracted from vendor vmlinux vid=0x67 (F673AV9a V9.0) GPIO table.
+	 * All are active-low; LED_POWER init=0 (ON), all others init=1 (OFF).
+	 */
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			label = "f673av9a:green:power";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio2 8 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		led_pon: led-pon {
+			label = "f673av9a:green:pon";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WAN;
+			gpios = <&gpio2 9 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_los: led-los {
+			label = "f673av9a:red:los";
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_FAULT;
+			gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_phone1: led-phone1 {
+			label = "f673av9a:green:phone1";
+			color = <LED_COLOR_ID_GREEN>;
+			function = "phone";
+			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_wlan: led-wlan {
+			label = "f673av9a:green:wlan";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN;
+			gpios = <&gpio0 12 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_wps: led-wps {
+			label = "f673av9a:green:wps";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WPS;
+			gpios = <&gpio3 12 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_usb: led-usb {
+			label = "f673av9a:green:usb";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			gpios = <&gpio3 3 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_usb2: led-usb2 {
+			label = "f673av9a:green:usb2";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_lan1: led-lan1 {
+			label = "f673av9a:green:lan1";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			gpios = <&gpio3 8 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_lan2: led-lan2 {
+			label = "f673av9a:green:lan2";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			gpios = <&gpio3 9 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_lan3: led-lan3 {
+			label = "f673av9a:green:lan3";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			gpios = <&gpio3 10 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_lan4: led-lan4 {
+			label = "f673av9a:green:lan4";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			gpios = <&gpio3 11 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+	};
+
+	/*
+	 * Polled mode is mandatory on ZX279128S: IRQ mode on the ZTE GPIO
+	 * controller triggers an RCU lockup on button press.
+	 */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <50>;
+
+		key-reset {
+			label = "reset";
+			gpios = <&gpio0 2 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		key-wlan {
+			label = "wlan";
+			gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RFKILL>;
+			debounce-interval = <60>;
+		};
+
+		key-wps {
+			label = "wps";
+			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+	};
+
+	soc {
+		/*
+		 * Separate syscon/simple-mfd node exposes the two PCIe PHY children as
+		 * platform devices (topcrm is initialized early without populating them).
+		 */
+		crm1: syscon@94000000 {
+			compatible = "syscon", "simple-mfd";
+			reg = <0x94000000 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			crm1_pcie0_phy: phy@0 {
+				compatible = "zte,zx279128s-pcie-phy";
+				reg = <0>;
+				#phy-cells = <0>;
+			};
+
+			crm1_pcie1_phy: phy@1 {
+				compatible = "zte,zx279128s-pcie-phy";
+				reg = <1>;
+				#phy-cells = <0>;
+			};
+		};
+	};
+};
+
+&gpio0 {
+	/* Keep both Wi-Fi power rails enabled (stock vid=0x67 init=0) */
+	wifi-2g-pwr-hog {
+		gpio-hog;
+		gpios = <7 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "wifi2g-pwr-ctrl";
+	};
+
+	wifi-pwr-hog {
+		gpio-hog;
+		gpios = <11 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "wifi-pwr-ctrl";
+	};
+};
+
+&gpio3 {
+	/* Keep GPON BOSA laser TX power disabled while running OpenWrt */
+	op-txpower-off-hog {
+		gpio-hog;
+		gpios = <2 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "op-txpower-off";
 	};
 };
 
@@ -96,9 +299,11 @@
 };
 
 /*
- * All 4 integrated GbE PHYs are exposed as lan1..lan4 during Phase 1 initramfs
- * so any port can be used for flash backup and mapping verification.
- * Exact chassis LAN1..LAN4 <-> phy10..phy13 order will be verified live.
+ * Note: chassis LAN1 is verified live to map to gmac_port3 / PHY 0x0d (lan4).
+ * Exact LAN2..LAN4 mapping will be verified after Phase 2 flash; by default
+ * OpenWrt bridges all 4 ports on lan at 192.168.100.250 (no DHCP server) to
+ * avoid disrupting an upstream router. Ethernet WAN PPPoE can be switched on
+ * by assigning lan1 (or any port) to wan in LuCI or /etc/config/network.
  */
 &gmac {
 	status = "okay";
@@ -137,16 +342,21 @@
 };
 
 /*
- * Vendor DTS lists reset-gpio = <&gpio3 4 0 &gpio3 6 0> on pcie0/pcie1;
- * Phase 1 enables both controllers to probe exact Wi-Fi PCIe IDs via lspci.
+ * Exact reset GPIOs from vendor vmlinux vid=0x67 table:
+ *   WLAN_MT7603_RST = flat 55 (&gpio3 7)
+ *   WLAN_MT7613_RST = flat 53 (&gpio3 5) (MT7663/MT7613 silicon, PCI ID 14c3:7663)
  */
 &pcie0 {
-	reset-gpios = <&gpio3 4 GPIO_ACTIVE_LOW>;
+	reset-gpios = <&gpio3 7 GPIO_ACTIVE_LOW>;
+	phys = <&crm1_pcie0_phy>;
+	phy-names = "pcie";
 	status = "okay";
 };
 
 &pcie1 {
-	reset-gpios = <&gpio3 6 GPIO_ACTIVE_LOW>;
+	reset-gpios = <&gpio3 5 GPIO_ACTIVE_LOW>;
+	phys = <&crm1_pcie1_phy>;
+	phy-names = "pcie";
 	status = "okay";
 };
 
@@ -169,10 +379,9 @@
 		spi-tx-bus-width = <1>;
 
 		/*
-		 * Exact 256 MiB partition map from F673AV9a U-Boot mtdparts / vendor DTB part@256.
-		 * Overlapping whole-flash/rootfs0/rootfs1 aliases omitted; final 1 MiB exposed
-		 * as "reserved" so every byte of 0x00000000..0x10000000 is dumpable.
-		 * ALL partitions marked read-only for Phase 1 safety.
+		 * Exact 256 MiB Micron SPI-NAND map (mtd0..mtd12):
+		 *   u-boot, tagparam, wlan, usercfg, middleware, kernel2 (Stock Slot 1),
+		 *   osgi2, plugin_data, and reserved are strictly READ-ONLY.
 		 */
 		partitions {
 			compatible = "fixed-partitions";
@@ -186,18 +395,20 @@
 			};
 
 			partition@200000 {
+				/* BootImageNum=0/1 dual-slot selector (preserve USERNAME/USERPASSWD) */
 				label = "others";
 				reg = <0x00200000 0x00400000>;
-				read-only;
 			};
 
 			partition@600000 {
-				label = "parameter-tags";
+				/* JFFS2 /tagparam (paramtag MACs + bob_GN25L95_gpon.bin) */
+				label = "tagparam";
 				reg = <0x00600000 0x00400000>;
 				read-only;
 			};
 
 			partition@a00000 {
+				/* JFFS2 /wlan (caldata 512 B + caldata5g 1536 B) */
 				label = "wlan";
 				reg = <0x00a00000 0x00400000>;
 				read-only;
@@ -216,24 +427,33 @@
 			};
 
 			partition@1a00000 {
-				label = "kernel1";
-				reg = <0x01a00000 0x02000000>;
-				read-only;
+				/* Slot 0 front: 0x140 header + FIT (.itb) + JFFS2 marker block */
+				label = "kernel";
+				reg = <0x01a00000 0x00500000>;
+			};
+
+			partition@1f00000 {
+				/* Slot 0 rear: OpenWrt SquashFS rootfs (mtd7) */
+				label = "rootfs";
+				reg = <0x01f00000 0x01b00000>;
+				linux,rootfs;
 			};
 
 			partition@3a00000 {
+				/* Slot 1: Untouched stock V2.2.0P2N3 for rollback & GPON */
 				label = "kernel2";
 				reg = <0x03a00000 0x02000000>;
 				read-only;
 			};
 
 			partition@5a00000 {
-				label = "osgi1";
+				/* Stock osgi1 (50 MiB, backed up losslessly) reused as JFFS2 overlay */
+				label = "rootfs_data";
 				reg = <0x05a00000 0x03200000>;
-				read-only;
 			};
 
 			partition@8c00000 {
+				/* Stock Slot 1 companion OSGi partition kept intact */
 				label = "osgi2";
 				reg = <0x08c00000 0x03200000>;
 				read-only;

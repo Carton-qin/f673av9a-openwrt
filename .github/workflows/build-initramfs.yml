@@ -2,13 +2,6 @@ name: Build F673AV9a Phase 1 initramfs
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'dts/**'
-      - 'config/**'
-      - 'files/**'
-      - '.github/workflows/build-initramfs.yml'
 
 permissions:
   contents: read
