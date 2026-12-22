@@ -23,5 +23,15 @@
 				"file": [ "read" ]
 			}
 		}
+	},
+
+	"luci-app-zxpon-config": {
+		"description": "Manage /etc/config/pon parameters (does not unlock optical TX)",
+		"read": {
+			"uci": [ "pon" ]
+		},
+		"write": {
+			"uci": [ "pon" ]
+		}
 	}
 }

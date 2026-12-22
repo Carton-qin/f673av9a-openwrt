@@ -91,15 +91,18 @@ jobs:
             "$BF/etc/hotplug.d/firmware/11-mt76-caldata" \
             "$BF/sbin/f673-fwslot"
 
-          # 5. Safe first-boot UCI defaults, GN25L95 RO cal loader, and read-only LuCI GPON status page
-          mkdir -p "$OW/files/etc/uci-defaults" "$OW/files/etc/init.d" \
+          # 5. Safe first-boot UCI defaults, GN25L95 RO cal loader, and LuCI GPON status/config pages
+          mkdir -p "$OW/files/etc/uci-defaults" "$OW/files/etc/init.d" "$OW/files/etc/config" \
             "$OW/files/usr/share/luci/menu.d" "$OW/files/usr/share/rpcd/acl.d" \
-            "$OW/files/www/luci-static/resources/view/status"
+            "$OW/files/www/luci-static/resources/view/status" \
+            "$OW/files/www/luci-static/resources/view/network"
           cp files/etc/uci-defaults/99-f673av9a-defaults "$OW/files/etc/uci-defaults/"
           cp files/etc/init.d/gn25l95-cal "$OW/files/etc/init.d/"
+          cp files/etc/config/pon "$OW/files/etc/config/"
           cp files/usr/share/luci/menu.d/luci-app-zxpon.json "$OW/files/usr/share/luci/menu.d/"
           cp files/usr/share/rpcd/acl.d/luci-app-zxpon.json "$OW/files/usr/share/rpcd/acl.d/"
           cp files/www/luci-static/resources/view/status/zxpon.js "$OW/files/www/luci-static/resources/view/status/"
+          cp files/www/luci-static/resources/view/network/zxpon.js "$OW/files/www/luci-static/resources/view/network/"
           chmod 755 "$OW/files/etc/uci-defaults/99-f673av9a-defaults" "$OW/files/etc/init.d/gn25l95-cal"
 
           # 6. Register Device/zte_zxhn-f673av9a in sanechips/image/Makefile
