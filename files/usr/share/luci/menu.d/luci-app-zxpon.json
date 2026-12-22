@@ -1,0 +1,13 @@
+{
+	"admin/status/zxpon": {
+		"title": "GPON 状态",
+		"order": 8,
+		"action": {
+			"type": "view",
+			"path": "status/zxpon"
+		},
+		"depends": {
+			"acl": [ "luci-app-zxpon" ]
+		}
+	}
+}
