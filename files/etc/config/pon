@@ -4,6 +4,7 @@ config xpon 'line0'
 	option serial_number ''
 	option registration_id ''
 	option internet_vlan ''
+	option iptv_vlan ''
 
 config omci 'line0_omci'
 	option line 'line0'
