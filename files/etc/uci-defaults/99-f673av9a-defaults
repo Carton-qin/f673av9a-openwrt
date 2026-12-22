@@ -29,4 +29,6 @@ set luci.main.lang='zh_cn'
 commit luci
 EOF
 
+[ -x /etc/init.d/gn25l95-cal ] && /etc/init.d/gn25l95-cal enable
+
 exit 0

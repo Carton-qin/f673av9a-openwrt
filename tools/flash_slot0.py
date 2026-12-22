@@ -10,8 +10,9 @@ Safety guarantees:
      osgi2, plugin_data, or reserved (all kernel-enforced read-only in DTS).
   4. Uploads factory.bin to /tmp/factory.bin and verifies remote SHA256 == local SHA256.
   5. Writes kernel (mtd6) and rootfs (mtd7), reads both back, and verifies SHA256 byte-for-byte.
-  6. Erases rootfs_data (mtd9, formerly osgi1) so OpenWrt formats a clean JFFS2 overlay.
-  7. ONLY after steps 4-6 succeed, runs `f673-fwslot switch 0` (preserving USERNAME/USERPASSWD).
+     Leaving the tail of mtd7 erased lets mtdsplit_squashfs auto-format a clean JFFS2 overlay.
+     Legacy osgi1 (mtd9) is only erased if still labeled "rootfs_data".
+  6. ONLY after steps 4-5 succeed, runs `f673-fwslot switch 0` (preserving USERNAME/USERPASSWD).
 """
 import argparse
 import hashlib
@@ -33,10 +34,27 @@ EXPECTED_MTD = {
     "mtd6": (0x00500000, "kernel"),
     "mtd7": (0x01B00000, "rootfs"),
     "mtd8": (0x02000000, "kernel2"),
-    "mtd9": (0x03200000, "rootfs_data"),
+    "mtd9": (0x03200000, "osgi1"),
     "mtd10": (0x03200000, "osgi2"),
     "mtd11": (0x04100000, "plugin_data"),
     "mtd12": (0x00100000, "reserved"),
+}
+
+EXPECTED_MTD_LEGACY = dict(EXPECTED_MTD, mtd9=(0x03200000, "rootfs_data"))
+EXPECTED_MTD_SPLIT = {
+    "mtd0": (0x00200000, "u-boot"),
+    "mtd1": (0x00400000, "others"),
+    "mtd2": (0x00400000, "tagparam"),
+    "mtd3": (0x00400000, "wlan"),
+    "mtd4": (0x00800000, "usercfg"),
+    "mtd5": (0x00400000, "middleware"),
+    "mtd6": (0x00500000, "kernel"),
+    "mtd7": (0x01B00000, "rootfs"),
+    "mtd9": (0x02000000, "kernel2"),
+    "mtd10": (0x03200000, "osgi1"),
+    "mtd11": (0x03200000, "osgi2"),
+    "mtd12": (0x04100000, "plugin_data"),
+    "mtd13": (0x00100000, "reserved"),
 }
 
 
@@ -99,7 +117,8 @@ def main() -> int:
         sz = int(parts[1], 16)
         name = parts[3].strip('"')
         found[dev] = (sz, name)
-    if found != EXPECTED_MTD:
+    found_no_split = {k: v for k, v in found.items() if not (k == "mtd8" and v[1] == "rootfs_data")}
+    if found not in (EXPECTED_MTD, EXPECTED_MTD_LEGACY) and found_no_split != EXPECTED_MTD_SPLIT:
         raise SystemExit(f"ABORT: /proc/mtd mismatch!\nexpected={EXPECTED_MTD}\ngot={found}")
     print("Partition map check: PASS")
 
@@ -139,10 +158,13 @@ def main() -> int:
         raise SystemExit(f"ABORT: mtd7 readback SHA256 mismatch! expected={root_sha} got={rb_root}")
     print("mtd7 write + readback verify: PASS")
 
-    # 5. Erase rootfs_data (mtd9 = former osgi1) so first boot formats clean JFFS2 overlay
-    print("Erasing mtd9 (rootfs_data / former osgi1, 50 MiB)...")
-    res = ssh_cmd(args.host, "mtd erase rootfs_data && sync")
-    print(res.stderr.decode(errors="replace").strip())
+    # 5. Keep osgi1 untouched when using auto-split rootfs_data inside mtd7 (already erased past rootfs_blocks).
+    if "mtd9" in found and found["mtd9"][1] == "rootfs_data":
+        print("Erasing legacy mtd9 (rootfs_data / former osgi1, 50 MiB)...")
+        res = ssh_cmd(args.host, "mtd erase rootfs_data && sync")
+        print(res.stderr.decode(errors="replace").strip())
+    else:
+        print("Skipping osgi1 (read-only); tail of mtd7 is erased for auto-split rootfs_data.")
 
     # 6. Switch active boot slot in 'others' (preserving USERNAME/USERPASSWD)
     print("Switching active boot slot to Slot 0 (OpenWrt)...")

@@ -35,6 +35,7 @@
 
 	aliases {
 		ethernet0 = &gmac;
+		i2c0 = &i2c0;
 		serial0 = &serial0;
 		serial1 = &serial1;
 		led-boot = &led_power;
@@ -243,6 +244,28 @@
 				compatible = "zte,zx279128s-pcie-phy";
 				reg = <1>;
 				#phy-cells = <0>;
+			};
+		};
+
+		/*
+		 * Stage 3A: Native ZX279128S I2C0 controller + read-only GN25L95 BOSA DDM.
+		 * OP_TXPOWER_ON (&gpio3 2) remains strictly locked LOW via op-txpower-off-hog.
+		 */
+		i2c0: i2c@9a102000 {
+			compatible = "zte,zx279128s-i2c", "zte,zx-i2c";
+			reg = <0x9a102000 0x40>;
+			interrupts = <GIC_SPI 22 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&lsp1crpm ZX279128S_LSP1_I2C0_WCLK>,
+				 <&lsp1crpm ZX279128S_LSP1_I2C0_PCLK>;
+			clock-names = "i2cclk", "pclk";
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			gn25l95: bosa@50 {
+				compatible = "semtech,gn25l95-ddm";
+				reg = <0x50>;
 			};
 		};
 	};

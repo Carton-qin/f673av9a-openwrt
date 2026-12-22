@@ -7,7 +7,12 @@ Dual-slot persistent OpenWrt (`sanechips` target, Linux 6.18.55) port for the **
 - **RAM**: 512 MiB DDR3 (`SK hynix H5TQ4G63EFR-RDC`, ~468 MiB usable after 38 MiB PP + 1 MiB `ramoops` reservation)
 - **Flash**: 256 MiB 3.3V Micron SPI-NAND (`ID 2c-24-2c`, 128 KiB block, 2 KiB page, 128 OOB, 0 bad blocks)
 - **Bootloader**: `U-Boot 2021.01 (V2.2.0P2N19)`, Non-Secure Boot, `CMCC_K419` `0x140` header + FIT (`conf@128s`) + JFFS2 marker
-- **Persistent Overlay**: Writable JFFS2 `rootfs_data` (`19.1 MiB`, auto-split past `total_sz = 0xce0000` so `kernel1` CRC32 stays immutable) using on-die ECC in-data cleanmarker patches (`029`/`030`)
+- **Persistent Overlay**: Writable JFFS2 `rootfs_data` (`19.1 MiB`, auto-split past `total_sz = 0xce0000` so `kernel1` CRC32 stays immutable) using on-die ECC in-data cleanmarker patches (`029`/`030`); `osgi1` (`mtd10`) is clean and read-only (duplicate label removed)
+- **Soft Reboot**: Verified working autonomously via `syscon-reboot` (`crm1` offset `0x44`)
+- **I2C0 & GPON BOSA DDM (Stage 3A)**:
+  - `i2c-zx279128s` (`i2c@9a102000`, `100 kHz`, `irq 30`, `lsp1crpm` `i2c0_wclk`/`i2c0_pclk`)
+  - `gn25l95-ddm` (`0-0050`, `hwmon0`) loads the board's own `/tagparam/bob_GN25L95_gpon.bin` read-only at boot via `/etc/init.d/gn25l95-cal` (no private blobs in repo)
+  - Verified live on Slot 0: `A0` reads `ZTE_B+_G` / `GN25L95` / `1.0`, `chip_id=0xa3`, `ready=0xde`, `temp=28.761 °C`, `vcc=3.229 V`, `bias=0 µA`, `tx_pwr=0`, `status=0x40` (soft `TX_DISABLE` + `gpio3.2` `OP_TXPOWER_ON` LOW **double-locked OFF**)
 - **Ethernet**: 4× integrated GbE PHYs (`MDIO 0x0a..0x0d`, chassis `LAN1` = `lan4` / `phy13` @ `1Gbps/Full`)
 - **Wi-Fi**:
   - `radio0` (`0001:01:00.0`): MediaTek **`MT7603EN`** (`14c3:7603`, 2.4 GHz `HT20`, `kmod-mt7603`, `/wlan/caldata` 512 B)
@@ -18,8 +23,8 @@ Dual-slot persistent OpenWrt (`sanechips` target, Linux 6.18.55) port for the **
 - **Web UI & PPPoE**: Chinese LuCI (`http://192.168.100.250/`), `dropbear` SSH, `ppp`, `ppp-mod-pppoe`, `luci-proto-ppp`, `kmod-nft-offload`
 
 ## Known Limitations
-- **Native GPON optical uplink / OMCI dialing is NOT supported in OpenWrt**: `OP_TXPOWER_ON` (`<&gpio3 2>`) is held LOW/OFF via `gpio-hog`. See [docs/gpon-ponwrt-notes.md](docs/gpon-ponwrt-notes.md). Use Stock Slot 1 (`kernel2`) whenever GPON optical registration is needed.
-- **Soft `reboot` in initial Phase 2 flashed build (`89400e2`)**: `crm1` omitted the `syscon-reboot` child node, so `reboot` halts instead of resetting (power-cycle works cleanly). This node has already been added in `dts/zx279128s-zte-f673av9a.dts` for the next rebuild.
+- **Native GPON optical uplink / OMCI dialing is NOT yet supported in OpenWrt**: Stage 3A read-only I2C0 + `GN25L95` BOSA DDM is verified live, while `OP_TXPOWER_ON` (`<&gpio3 2>`) and `A2h[0x6e]` bit 6 (`TX_DISABLE`) stay double-locked OFF. See [docs/gpon-ponwrt-notes.md](docs/gpon-ponwrt-notes.md) and [docs/zx279128s-gpon-architecture.md](docs/zx279128s-gpon-architecture.md). Use Stock Slot 1 (`kernel2`) whenever GPON optical registration is needed.
+- **Note on `i2c-tools`**: Omitted from `config/f673av9a-phase2.config` because upstream `feeds/packages` `i2c-tools` pulls in `python3` / missing `libffi` in this pinned snapshot.
 - **`mt7603e` MAC**: `0001:01:00.0` currently falls back to a random MAC during probe while `mt7663` applies the patched `paramtag` MAC; Wi-Fi AP MAC can also be explicitly set in LuCI / `/etc/config/wireless`.
 
 ## UART Pinout (`X2`, 3.3V Logic, `115200 8N1`)
