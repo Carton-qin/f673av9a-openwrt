@@ -12,7 +12,12 @@ Dual-slot persistent OpenWrt (`sanechips` target, Linux 6.18.55) port for the **
 - **I2C0 & GPON BOSA DDM (Stage 3A)**:
   - `i2c-zx279128s` (`i2c@9a102000`, `100 kHz`, `irq 30`, `lsp1crpm` `i2c0_wclk`/`i2c0_pclk`)
   - `gn25l95-ddm` (`0-0050`, `hwmon0`) loads the board's own `/tagparam/bob_GN25L95_gpon.bin` read-only at boot via `/etc/init.d/gn25l95-cal` (no private blobs in repo)
-  - Verified live on Slot 0: `A0` reads `ZTE_B+_G` / `GN25L95` / `1.0`, `chip_id=0xa3`, `ready=0xde`, `temp=28.761 °C`, `vcc=3.229 V`, `bias=0 µA`, `tx_pwr=0`, `status=0x40` (soft `TX_DISABLE` + `gpio3.2` `OP_TXPOWER_ON` LOW **double-locked OFF**)
+  - Verified live on Slot 0: `A0` reads `ZTE_B+_G` / `GN25L95` / `1.0`, `chip_id=0xa3`, `ready=0xde`, `temp=30.140 °C`, `vcc=3.221 V`, `bias=0 µA`, `tx_pwr=0`, `status=0x40` (soft `TX_DISABLE` + `gpio3.2` `OP_TXPOWER_ON` LOW **double-locked OFF**)
+- **GPON MAC/SerDes RX Monitor & DS PLOAM Sniffer (Stage 3B)**:
+  - `zx279128s-gpon-rx` bound to DT node `gpon-rx@920c0000` (`GIC_SPI 34` / `GIC-0 66 Level`, with `50 ms` polling fallback if DT IRQ is absent)
+  - Verified live on Slot 0 (no fiber attached): `pll_lock=1`, `rx_ready=1`, `serdes_err=0`, `rx_init=1`, `onu_state=0(O1-Initial)`, `onu_id=255`, `rx_psa_cfg=0x07d0052c`, `rx_alarm=0x30`, `irq_cnt=1 a0=1 a1=1` (zero IRQ storm)
+  - **4-layer TX kill lock** kept active: `gpio3.2` `out lo`, `GN25L95 A2h[0x6e]` bit 6 (`TX_DISABLE`), `0x92040068` bit 3 (`opt_pwr_off=1`), and `0x920d8000` bit 1 (`tx_force_close=1`)
+  - Exposes `summary`, `serdes`, `tx_kill`, `regs`, `ploam_fifo_raw`, `ploam_log` (64-entry ITU-T G.984.3 decoder), `serdes_err_reset`, and `clear_ploam_log` under `/sys/bus/platform/drivers/zx279128s-gpon-rx/920c0000.gpon-rx/`
 - **Ethernet**: 4× integrated GbE PHYs (`MDIO 0x0a..0x0d`, chassis `LAN1` = `lan4` / `phy13` @ `1Gbps/Full`)
 - **Wi-Fi**:
   - `radio0` (`0001:01:00.0`): MediaTek **`MT7603EN`** (`14c3:7603`, 2.4 GHz `HT20`, `kmod-mt7603`, `/wlan/caldata` 512 B)
@@ -23,7 +28,7 @@ Dual-slot persistent OpenWrt (`sanechips` target, Linux 6.18.55) port for the **
 - **Web UI & PPPoE**: Chinese LuCI (`http://192.168.100.250/`), `dropbear` SSH, `ppp`, `ppp-mod-pppoe`, `luci-proto-ppp`, `kmod-nft-offload`
 
 ## Known Limitations
-- **Native GPON optical uplink / OMCI dialing is NOT yet supported in OpenWrt**: Stage 3A read-only I2C0 + `GN25L95` BOSA DDM is verified live, while `OP_TXPOWER_ON` (`<&gpio3 2>`) and `A2h[0x6e]` bit 6 (`TX_DISABLE`) stay double-locked OFF. See [docs/gpon-ponwrt-notes.md](docs/gpon-ponwrt-notes.md) and [docs/zx279128s-gpon-architecture.md](docs/zx279128s-gpon-architecture.md). Use Stock Slot 1 (`kernel2`) whenever GPON optical registration is needed.
+- **Native GPON optical TX / OMCI dialing is NOT yet supported in OpenWrt**: Stage 3A (`i2c0` + `GN25L95` DDM) and Stage 3B (RX-only GPON MAC/SerDes + `GIC_SPI 34` IRQ + DS PLOAM sniffer) are verified live, while all 4 optical TX kill locks stay active. See [docs/gpon-ponwrt-notes.md](docs/gpon-ponwrt-notes.md) and [docs/zx279128s-gpon-architecture.md](docs/zx279128s-gpon-architecture.md). Stage 3C+ requires an isolated lab GPON OLT + `SC/UPC` 20 dB attenuator. Use Stock Slot 1 (`kernel2`) whenever live carrier GPON registration is needed.
 - **Note on `i2c-tools`**: Omitted from `config/f673av9a-phase2.config` because upstream `feeds/packages` `i2c-tools` pulls in `python3` / missing `libffi` in this pinned snapshot.
 - **`mt7603e` MAC**: `0001:01:00.0` currently falls back to a random MAC during probe while `mt7663` applies the patched `paramtag` MAC; Wi-Fi AP MAC can also be explicitly set in LuCI / `/etc/config/wireless`.
 
@@ -52,7 +57,7 @@ f673-fwslot status
 
 # Switch back to untouched Stock China Mobile V2.2.0P2N3 (Slot 1 / kernel2)
 f673-fwslot switch stock
-# (then power-cycle, or reboot once syscon-reboot build is flashed)
+reboot
 
 # Switch back to OpenWrt (Slot 0 / kernel1)
 f673-fwslot switch openwrt

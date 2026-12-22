@@ -67,10 +67,11 @@ jobs:
           # 2b. Sanechips target file patches (add LSP1 i2c0 clocks to clk-zx279128s)
           patch -d "$OW" -p1 < patches/sanechips-files/001-add-lsp1-i2c0-clocks.patch
 
-          # 2c. Stage 3A clean-room kernel drivers (i2c-zx279128s + read-only gn25l95-ddm)
-          mkdir -p "$OW/package/kernel/i2c-zx279128s" "$OW/package/kernel/gn25l95-ddm"
+          # 2c. Stage 3A/3B clean-room kernel drivers (i2c0 + gn25l95-ddm + gpon-rx)
+          mkdir -p "$OW/package/kernel/i2c-zx279128s" "$OW/package/kernel/gn25l95-ddm" "$OW/package/kernel/zx279128s-gpon-rx"
           cp -r drivers/i2c-zx279128s/* "$OW/package/kernel/i2c-zx279128s/"
           cp -r drivers/gn25l95-ddm/* "$OW/package/kernel/gn25l95-ddm/"
+          cp -r drivers/zx279128s-gpon-rx/* "$OW/package/kernel/zx279128s-gpon-rx/"
 
           # 3. mt76 firmware EEPROM fallback patch (MT7603E / MT7663E)
           mkdir -p "$OW/package/kernel/mt76/patches"
@@ -115,7 +116,7 @@ jobs:
           \tkmod-usb3 kmod-usb-dwc3-generic-plat kmod-usb-storage kmod-usb-ledtrig-usbport \\
           \tkmod-fs-vfat kmod-fs-ext4 kmod-nls-cp437 kmod-nls-iso8859-1 kmod-nls-utf8 \\
           \tlibustream-mbedtls luci luci-i18n-base-zh-cn luci-proto-ppp luci-app-firewall luci-app-ttyd \\
-          \tkmod-i2c-zx279128s kmod-gn25l95-ddm \\
+          \tkmod-i2c-zx279128s kmod-gn25l95-ddm kmod-zx279128s-gpon-rx \\
           \tiw pciutils nand-utils mtd dropbear ip-full
             IMAGES := sysupgrade.bin
             IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata

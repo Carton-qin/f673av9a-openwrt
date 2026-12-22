@@ -67,10 +67,56 @@ This document consolidates offline static analysis of the stock Linux 4.19 kerne
   - `register_gmac_int` / `register_dg_int` (PON & Dying Gasp IRQs)
   - `hw_power_optx_set` (TX laser GPIO `gpio3 2`)
   - 4 `tm_*` queue/rate-limit calls (`tm_sch_secsch_sp_dwrr_cfg_set`, `tm_set_cpu_rate_limit`, `tm_tcont_que_sch_sp_dwwr_mod_set`, `tm_tcont_que_sch_weight_set`)
-- **Remaining unknowns (must be extracted from `plat_128s.ko` & `zte_gpon_12x_12xs.ko` callback registration before writing Stage 3B/3C)**:
-  - Exact `zteGponAsicOnuGlbRegRead`/`Write` callback implementation & byte base offset (registered at init by `plat_128s.ko` or `zte_gpon_12x_12xs.ko`).
-  - Exact `serdes@9FE00000` PLL / CDR / burst-mode init sequence (`plat_128s.ko` + `serdes_rx_ready`).
+- **Remaining unknowns (Stage 3C+)**:
+  - `serdes_mode_set(1)` vs U-Boot's live `r24` value (verify once a real GPON optical downlink is connected).
   - Exact `pon_tm` BMU/DMA ring descriptor format linking GEM frames to the CPU `gmac` netdev.
+
+### 2.3 Verified Stage 3B GPON MAC, SerDes & IRQ Register Map
+All offsets below are byte offsets derived from `asicGlbDb_12xs` (`current_cputype == 3` for `ZX279128S`, base offset `0` from `0x92000000`) and verified live against the F673AV9a (disjoint from `zx279128s-eth`: `0x92000008`, `0x92040018/1c`, `0x921c0000..0x923fffff`):
+
+- **Top-level PON Control / IRQ (`0x92040040..0x9204007f`)**:
+  - `0x92040040`: `PON_TOP_INT_STATUS` (bit `0` = GMAC/GPON MAC, bit `1` = EMAC, bit `4` = LP, bit `5` = DG, bit `6` = PHY)
+  - `0x92040044`: `PON_TOP_INT_MASK` (`0` = enabled, `1` = masked; live reset `0xffffffff`)
+  - `0x92040068` bit `3`: `OPT_POWER_CONFIG` (`1` = optical TX power OFF, `0` = ON; live `0x61a8015c`)
+  - Top-level IRQ (`pon@92000000` index `2` for `ZX279128S`): **`GIC_SPI 34` (`0x22`), level-high** (`IRQF_SHARED`)
+- **GPON MAC Core (`0x920c0000..0x920d8fff`)**:
+  - `0x920c0000`: `PON_INT_STATUS` (W1C, valid bits `0x1ef`; bit `5` = alarm1, bit `6` = alarm0, bit `7` = DS PLOAM ready, bit `8` = event8)
+  - `0x920c0004`: `PON_INT_MASK` (`0` = enabled, `1` = masked; live reset `0x00007fff`)
+  - `0x920c4000`: `RX_PSA_CFG` (frame delineation: `[6:4]` = M1 (`2`), `[10:8]` = M2 (`5`); reset `0x07d0000c` → init `0x07d0052c`)
+  - `0x920c4014`: `RX_ALARM_STATUS` (`[5:0]`; bit `5` = alarm0, bit `4` = alarm1; live `0x30` with no fiber)
+  - `0x920c401c`: `RX_FEC_CTRL` (`[6:4]` = enable, `[2:0]` = C/D/E; live `0x40`)
+  - `0x920c4024`: `RX_PLOAM_CFG` (`[2:0]=0`, bit `3=1`; live reset `0x08`)
+  - `0x920c4038..0x920c4048`, `0x920c4050`: GTC / PSYN / 8K FP / DSYN / superframe counters and diff
+  - `0x920c4054..0x920c4060`: FEC corrected bytes/words, uncorrectable words, total words
+  - `0x920c4070..0x920c4074`: BIP error value and checked frames
+  - `0x920c4084..0x920c408c`: `RX_PLOAM_MSG_W0..W2` (12-byte big-endian DS PLOAM: `onu_id = W0[31:24]`, `msg_id = W0[23:16]`, 10 payload bytes)
+  - `0x920c4094`: `RX_PLOAM_FIFO_ST` (bit `0` = `1` when message ready; write `0` to `[1:0]` preserving upper bits to pop/acknowledge)
+  - `0x920c409c`, `0x920c40c0..0x920c40d4`: DS PLOAM received / broadcast / ONU-ID / idle / lost-full / CPU / lost-CRC counters
+  - `0x920c8040..0x920c8044`: GEM idle / valid counters
+  - `0x920d4000`: `ONU_STATE_ID` (`[2:0]` = `O1..O7` state `0..6`, `[23:16]` = ONU ID; live `0x00ff0000` = `O1-Initial`, ID `255`)
+  - `0x920d8000` bit `1`: `LASER_TX_FORCE_CLOSE` (`1` = force TX closed; live `0x00000002`)
+  - `0x920d8040`: `SERIAL_NUM` (32-bit)
+- **SerDes (`0x9fe00000..0x9fe000ff`)**:
+  - `0x40` bit `31`: error counter reset (`0 → 1` pulse)
+  - `0x60`/`0x64`: error counter `(r64 << 16) | (r60 >> 16)`
+  - `0x68` bit `4`: `RX_READY` (live `1`)
+  - `0x70` bit `24`: `PLL_LOCK` (live `1`)
+  - U-Boot initializes GPON SerDes PLL (`top_crm+0x2c = 0x15525460`, `pll_lock=1`, `rx_ready=1`, `err_cnt=0`).
+
+### 2.4 Clean-Room Driver: `zx279128s-gpon-rx` (Stage 3B)
+- Located in `drivers/zx279128s-gpon-rx/`; auto-loads on boot and binds to `gpon-rx@920c0000` (`GIC_SPI 34`, level-high) with a `50 ms` `delayed_work` polling fallback if no DT IRQ is present.
+- Strictly enforces both hardware TX kill bits (`0x92040068` bit `3` and `0x920d8000` bit `1`) on probe and during `rx_init`, on top of `gpio3.2` LOW and `GN25L95` `A2h[0x6e]` bit `6` (`TX_DISABLE`).
+- Sysfs telemetry under `/sys/bus/platform/drivers/zx279128s-gpon-rx/920c0000.gpon-rx/`:
+  - `summary`, `serdes`, `tx_kill`, `regs` (read-only)
+  - `ploam_fifo_raw` (non-destructive peek of FIFO ready flag + `W0..W2`)
+  - `ploam_log` (64-entry ring buffer decoding ITU-T G.984.3 DS PLOAM message types)
+  - `serdes_err_reset`, `clear_ploam_log` (write `1`)
+- **Verified live on Slot 0 (Stage 3B persistent boot, zero fiber attached)**:
+  - `sysupgrade -F -n` flashed cleanly (`mtd6`/`mtd7` read-back SHA256 exact match) and rebooted autonomously via `syscon-reboot` in ~32 s.
+  - Bound to `920c0000.gpon-rx` on `GIC_SPI 34` (`GIC-0 66 Level`): `irq_cnt=1 a0=1 a1=1 e8=0 last_int_stat=0x00000060` (fired once for initial LOS+LOF alarm transition, W1C-cleared cleanly, zero IRQ storm).
+  - `pll_lock=1 rx_ready=1 serdes_err=0 rx_init=1 onu_state=0(O1-Initial) onu_id=255 opt_pwr_off=1 tx_force_close=1`.
+  - `rx_psa_cfg=0x07d0052c`, `rx_alarm=0x00000030` (`b5=1, b4=1`), `rx_fec_ctrl=0x00000040`, `rx_ploam_cfg=0x00000008`, `ploam_fifo_st=0x00000000`.
+  - `GN25L95` DDM intact (`chip_id=0xa3 ready=0xde temp_mC=30140 vcc_mV=3221 status=0x40`), `gpio-2` (`op-txpower-off`) `out lo`, Ethernet `0% loss`.
 
 ---
 

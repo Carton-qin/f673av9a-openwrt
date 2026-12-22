@@ -268,6 +268,21 @@
 				reg = <0x50>;
 			};
 		};
+
+		/*
+		 * Stage 3B: Clean-room RX-only GPON MAC & SerDes monitor/PLOAM sniffer.
+		 * Disjoint from zx279128s-eth offsets; keeps both MAC TX kill bits asserted
+		 * (0x92040068 bit 3 and 0x920d8000 bit 1). IRQ is pon@92000000 index 2
+		 * (GIC_SPI 34, level-high).
+		 */
+		gpon_rx: gpon-rx@920c0000 {
+			compatible = "zte,zx279128s-gpon-rx";
+			reg = <0x920c0000 0x19000>,
+			      <0x92040040 0x40>,
+			      <0x9fe00000 0x100>;
+			interrupts = <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>;
+			status = "okay";
+		};
 	};
 };
 
