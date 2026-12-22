@@ -69,7 +69,30 @@ This document consolidates offline static analysis of the stock Linux 4.19 kerne
   - 4 `tm_*` queue/rate-limit calls (`tm_sch_secsch_sp_dwrr_cfg_set`, `tm_set_cpu_rate_limit`, `tm_tcont_que_sch_sp_dwwr_mod_set`, `tm_tcont_que_sch_weight_set`)
 - **Remaining unknowns (Stage 3C+)**:
   - `serdes_mode_set(1)` vs U-Boot's live `r24` value (verify once a real GPON optical downlink is connected).
-  - Exact `pon_tm` BMU/DMA ring descriptor format linking GEM frames to the CPU `gmac` netdev.
+  - Exact `oam_omci_flag` / OMCC TX queue ID & `desc[0]`/`desc[1]` encoding for upstream OMCI PDUs (verify against `pon_tm_net_tx` once Stage 3C reaches O5 on a lab OLT).
+
+### 2.5 Verified Optical Connector
+- Confirmed from PCB inspection: blue **`SC/UPC`** optical receptacle (`AB2471-...-SU`), so lab testing requires an `SC/UPC` 20 dB fixed male-to-female attenuator and an `SC/UPC — SC/UPC` single-mode simplex patch cord.
+
+### 2.6 Verified Stage 3D Data Path: Shared `pon_tm` BMU/DMA with `zx279128s-eth`
+Offline comparison between stock `plat_128s.ko` and OpenWrt's existing `zx279128s-eth` (`target/linux/sanechips/files/drivers/net/ethernet/zte/zx279128s-eth.h` & `zx279128s-main.c`) confirms **both drive the exact same hardware engine** — Stage 3D does **not** need a second conflicting `pon_tm` driver:
+
+- **Already owned & initialized by `zx279128s-eth`**:
+  - `ZX_TM_BASE` (`0x92340000`), `ZX_BMU_BASE` (`0x92348000`), `ZX_DMA_BASE` (`0x92350000`), and `ZX_SBRG` bridge (`0x92388000`, where **`bp 0` = PON side**, `bp 1..5` = switch ports `0..4`).
+  - `ZX_TM_INT_STATUS` (`+0x100`) / `ZX_TM_INT_MASK` (`+0x104`, bits `[1:0]` = CPU RX queues, masked during NAPI).
+  - 16 MiB DMA arena: 4096 × 2048 B buffer pool (`8 MiB`), `tab0`/`tab1` free lists, 8 CPU RX queues (`1024 × 16 B` desc each), TX ring (`1024 × 16 B` desc).
+  - Stock `plat_128s.ko` places its BPPE/DMA pool in the same top `38 MiB` reserved DDR window (`pp@5da00000`).
+- **Identical 16-byte DMA descriptor format (`desc[0..3]`)**:
+  - `desc[0]` bits `[25:20]`: target TM egress queue (`40 + port` for switch ports `0..4`; T-CONT / OMCC queue for GPON upstream).
+  - `desc[2]` bits `[22:9]` & `desc[3]` bits `[15:2]`: 14-bit frame length (`len & 0x3fff`).
+  - Byte `7` bits `[7:1]` = `(bp & 0x7f) << 1`, byte `8` = `bp >> 7` (BMU buffer pointer index).
+  - RX descriptor carries the 12-bit GEM Port ID (`0..4095`) and 5-bit source port/queue field (matching `pon_tm_net_rx`).
+- **Stock kernel ↔ userspace split (`gpondrv.ko` + `plat_128s.ko` + `/bin/gpon_omci`)**:
+  - Data/OMCI plane: `plat_128s.ko` registers a dedicated **`omci` `net_device`**; `/bin/gpon_omci` exchanges raw frames over `AF_PACKET` (`socket`/`sendto`).
+  - Control plane: `gpondrv.ko` (`/dev/gpondrv_dev` ioctls) handles T-CONT, Alloc-ID, GEM port mapping, queue scheduling/shaping, OMCI MSK/enhanced security, and O1–O7/LOS/LOF state events.
+- **Stage 3D implementation strategy**: Extend `zx279128s-eth` cleanly to expose:
+  1. `pon0` `net_device` wired to bridge port `0` (`ZX_BRPORT` PON side) + GPON T-CONT/GEM queues (replacing `40..44` egress index for upstream).
+  2. `omci0` raw-PDU `net_device` tied to `pon0` via `iflink`, carrying raw OMCI PDUs (Baseline `0x0a` 44/48 B, Extended `0x0b` up to 1980 B) via the same TX/RX ring.
 
 ### 2.3 Verified Stage 3B GPON MAC, SerDes & IRQ Register Map
 All offsets below are byte offsets derived from `asicGlbDb_12xs` (`current_cputype == 3` for `ZX279128S`, base offset `0` from `0x92000000`) and verified live against the F673AV9a (disjoint from `zx279128s-eth`: `0x92000008`, `0x92040018/1c`, `0x921c0000..0x923fffff`):
@@ -120,20 +143,26 @@ All offsets below are byte offsets derived from `asicGlbDb_12xs` (`current_cputy
 
 ---
 
-## 3. Target `pbs05/ponwrt` Integration Contract
+## 3. Target `pbs05/ponwrt` Integration Contract (Verified Upstream ABI)
 
-Upstream PonWrt splits cleanly into two feeds:
-- **`pbs05/openwrt-pon-drivers`**: `airoha-pon-frontends`, `airoha-xpon` (currently Airoha AN7581/AN7583 only).
-- **`pbs05/openwrt-pon-userspace`**:
-  - `airoha-pond` (`0.3.0`) — OMCI & OAM protocol agent
-  - `airoha-ponctl` (`0.2.0`) — line configuration and status CLI
-  - `airoha-pon-debug` (`0.1.0`) — capture and diagnostics
-  - `luci-app-pon` (`0.1.0`) — LuCI PON status & board identity editor
-  - `luci-app-iptv` (`0.1.0`) — IPTV bridge helper
+Inspection of `pbs05/openwrt-pon-drivers` and `pbs05/openwrt-pon-userspace` confirms two key facts:
+- Upstream `airoha-xpon` currently supports XG-PON and 10G-EPON only (`GPON` is marked unimplemented for lack of compatible hardware), though `AIROHA_XPON_MODE_GPON = 1` is already reserved in the netlink enum.
+- Upstream userspace (`airoha-pond` `0.3.0`, `airoha-ponctl` `0.2.0`, `luci-app-pon` `0.1.0`, `airoha-pon-debug` `0.1.0`, `luci-app-iptv`) is **cleanly decoupled from Airoha silicon** and expects only **three standard Linux interfaces** from the SoC driver:
 
-Because `ponwrt` currently targets Airoha (`airoha-xpon`), integrating ZX279128S means either:
-1. Implementing a thin **ZX279128S kernel shim** matching the character/netlink/sysfs ABI expected by `airoha-pond`/`ponctl` (or upstreaming a SoC-neutral `xpon` frontend abstraction), OR
-2. Pairing our `zx279128s-gpon` kernel driver with an open-source OMCI daemon (e.g., `OpenXpon` / `omcid`) and a slim `luci-app-pon` backend.
+1. **`omci0` raw-PDU `net_device`** (`ARPHRD_NONE`, `IFF_POINTOPOINT | IFF_NOARP`, `hard_header_len = 0`, `mtu = 1980`, `ndo_get_iflink()` returning `pon0->ifindex`):
+   - Userspace opens `AF_PACKET` / `SOCK_RAW` / `ETH_P_ALL` with `PACKET_IGNORE_OUTGOING`.
+   - Frames start at the OMCI Transaction Correlation ID high byte (`device_id = 0x0a` Baseline 44/48 B; `0x0b` Extended `10 + be16[8..9]` B).
+   - Carrier stays OFF until `O5` + OMCC activation.
+2. **Sysfs attributes under `/sys/class/net/<pon0>/xpon/`** (located via `omci0`'s `iflink` parent):
+   - `data_path` (RW): accepts `clear\n` or `alloc_id:gem_id:vlan_id:pbit_hex[:mcast]` mappings; returns `configured=1 path=...` on read, or `-EAGAIN` while waiting for PLOAM `Assign_Alloc-ID`.
+   - `service_ready` (WO): `0\n` / `1\n`.
+   - `omci_msk` (WO): 32 lowercase hex chars + `\n` (16-byte Master Session Key).
+   - `active_serial_number` (RO): 16 lowercase hex chars or `none`.
+3. **Generic Netlink family `"xpon"` v1** (`GET_LINE`, `SET_LINE`, `GET_STATUS`):
+   - Attributes: `IFINDEX`, `MODE`, `ACTIVE_MODE`, nested `LINE`, `FRONTEND`, `REGISTRATION`, `DATAPATH`, and `COUNTERS`.
+   - Existing `gn25l95-ddm` + `zx279128s-gpon-rx` already supply nearly all `FRONTEND` (temp/Vcc/bias/tx/rx/tx-gate), `LINE`, `REGISTRATION` (`onu_state`, `onu_id`), and `COUNTERS` fields.
+
+In Stage 3E, building a thin `zx279128s-xpon` shim implementing those 3 interfaces lets us reuse `airoha-ponctl` / `luci-app-pon` directly, and either patch `gpon` mode into `airoha-pond` (which already declares `xgpon`/`xgspon` in UCI) or pair it with a slim GPON OMCI daemon.
 
 ---
 
