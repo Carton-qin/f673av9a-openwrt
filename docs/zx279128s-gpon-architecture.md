@@ -143,6 +143,36 @@ All offsets below are byte offsets derived from `asicGlbDb_12xs` (`current_cputy
 
 ---
 
+### 2.7 Verified Stage 3C Register Map & Live Reset Readback (TX Still Locked OFF)
+Derived from `asicGlbDb_12xs` (`zte_gpon_12x_12xs.ko`, byte offsets relative to `ZX_GPON_MAC_BASE = 0x920c0000`) and exposed **read-only** via `/sys/bus/platform/drivers/zx279128s-gpon-rx/920c0000.gpon-rx/stage3c_regs`:
+
+| Offset | Name | Purpose | Live Reset Value (TX OFF) |
+| --- | --- | --- | --- |
+| `0x080d0` / `0x080e4` | `AES_KEY_SHADOW` / `SWITCH_TIME` | Downstream AES key shadow & switch timer (`[29:0]`) | — |
+| `0x0c000` | `AES_GEM_INIT` | AES/GEM submodule init (`[1:0]`) | — |
+| `0x10000` | `OMCI_PORT_CFG` | `[31:20]` 12-bit OMCC GEM Port ID, bit `1` drop | `port_id=0 drop=0` |
+| `0x10004` / `0x10008` | `GEM_ETH_FRAME_LEN` / `GEM_OMCI_FRAME_LEN` | `[13:0]` max / `[23:16]` min frame length | `0x000007f0` / `0x000e07a8` |
+| `0x10040` / `0x10044` / `0x10050` | `RX_ETH_OK` / `FCS_ERR` / `RX_OMCI_OK` | RX frame integrity counters | `0` / `0` / `0` |
+| `0x14004` / `0x14008` | `TX_RAND_DELAY_VAL` / `EN` | Serial-number state random delay (`[7:0]` / bit `0`) | `0` / `0` |
+| `0x14010` | `RESPONSE_TIME` | ONU response time (`[13:0]`) | `5598` |
+| `0x14014` / `0x14024` | `RX_EQD` / `PRE_EQD` | Equalization / pre-equalization delay (`[23:0]`) | `0` / `0` |
+| `0x14100..0x14114`, `0x14400` | `ALLOC_*` / `ALLOC_BWMAP` | BWmap received, CRC/cfg err, miss, dis-TX, full | all `0` |
+| `0x18040..0x18044` | `SERIAL_NUM_W0..W1` | 8-byte GPON SN / const SN PLOAM words | `0` / `0` |
+| `0x18048` | `TX_PLOAM_FREE` | Upstream PLOAM FIFO free status | `0` |
+| `0x180d4..0x180e0` | `TX_PREAMBLE` / `TX_DELIM` | Burst preamble & delimiter pattern/length | `0xaa:00202080` / `len=2,0x0b5983` |
+| `0x181dc` / `0x18258` / `0x182f8` | `TX_BURST` / `TCNT_BW` / `EOP_ERR` | Upstream burst & allocated BW counters | `0` / `0` / `0` |
+| `0x1c020..0x1c024` | `US_AES_CTRL` / `FORCE` | Upstream AES key switch / force enable | — |
+| `0x1c0a4..0x1c0a8` | `TX_GEM_FRAMES` / `BYTES` | Upstream GEM counters | `0` / `0` |
+| `0x1c440` | `STATIC_TCONT` | Packed 5-bit static T-CONT IDs | `0x00010203` |
+| `0x1c480` / `0x1c4c0` | `TX_TCONT_SDU` / `GEM` | Per-T-CONT upstream counters | `0` / `0` |
+
+### 2.8 Live `"xpon"` Generic Netlink v1 Verification
+`drivers/zx279128s-gpon-rx/src/zx279128s-gpon-genl.c` implements the upstream `pbs05/openwrt-pon-userspace` Generic Netlink `"xpon"` v1 family (verified live with `tools/xpon_probe.c` on `F673AV9a`, `family_id=27`):
+- `GET_LINE(ifindex=0)` → `mode=1 (gpon)`, `active_mode=1 (gpon)`.
+- `SET_LINE(mode=2)` (XG-PON) → `-EOPNOTSUPP` (`-95`); `SET_LINE(mode=1)` (GPON) → `0`.
+- `GET_STATUS(ifindex=0)` → returns all 5 nested groups (`line`, `frontend`, `registration`, `datapath`, `counters`): `configured_mode=gpon`, `lifecycle=rx-only-locked`, `rx_active=1`, `phy_ready=1`, `xgtc_sync=hunt`, `tx_gate_enabled=0`, `upstream_tx_armed=0`, `onu_state=o1`, `rx_start_count=1`, `mac_errors=0`.
+- `FRONTEND` currently reports `error=-ENODEV` (`external-gn25l95`) until `gn25l95-ddm` registers a read-only DDM callback in Stage 3E; `tx_gate_enabled` and `upstream_tx_armed` remain strictly `0`.
+
 ## 3. Target `pbs05/ponwrt` Integration Contract (Verified Upstream ABI)
 
 Inspection of `pbs05/openwrt-pon-drivers` and `pbs05/openwrt-pon-userspace` confirms two key facts:

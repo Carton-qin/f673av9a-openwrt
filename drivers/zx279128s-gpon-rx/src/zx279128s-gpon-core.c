@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Clean-room Stage 3B RX-only GPON MAC & SerDes driver for Sanechips/ZTE ZX279128S.
+ * Clean-room Stage 3B/3C-prep GPON MAC & SerDes driver for ZX279128S.
  *
  * SAFETY: Strictly RX-only / telemetry / downstream PLOAM sniffer.
- * On probe (enforce_tx_kill=1 by default) and during rx_init, enforces BOTH
- * GPON MAC hardware TX kill bits in addition to gpio3.2 (OP_TXPOWER_ON LOW)
- * and GN25L95 A2h[0x6e] bit 6 (TX_DISABLE):
- *   - 0x92040068 bit 3 (OPT_POWER_CONFIG)     = 1 (optical TX power OFF)
- *   - 0x920d8000 bit 1 (LASER_TX_FORCE_CLOSE) = 1 (hardware laser TX force-closed)
- *
- * Does NOT overlap zx279128s-eth register ranges (0x92000008, 0x92040018/1c,
- * 0x921c0000..0x923fffff).
+ * Keeps BOTH GPON MAC hardware TX kill bits asserted on probe and during
+ * rx_init (enforce_tx_kill=1 default), on top of gpio3.2 (OP_TXPOWER_ON LOW)
+ * and GN25L95 A2h[0x6e] bit 6 (TX_DISABLE). Stage 3C TX registers are exposed
+ * READ-ONLY via `stage3c_regs` until an isolated lab OLT is attached.
  */
 
 #include <linux/interrupt.h>
@@ -24,92 +20,7 @@
 #include <linux/sysfs.h>
 #include <linux/workqueue.h>
 
-#define ZX_TOP_CRM_BASE			0x94000000
-#define ZX_TOP_CRM_PON_RST_CTRL		0x2c
-
-#define ZX_PON_GLB_BASE			0x92040040
-#define ZX_PON_GLB_SIZE			0x40
-#define ZX_PON_TOP_INT_STATUS		0x00 /* 0x92040040 */
-#define ZX_PON_TOP_INT_MASK		0x04 /* 0x92040044 (0=enabled, 1=masked) */
-#define  ZX_PON_TOP_IRQ_GMAC		BIT(0)
-#define ZX_PON_OPT_POWER_CFG		0x28 /* 0x92040068, bit 3: 1=OFF 0=ON */
-#define  ZX_PON_OPT_POWER_OFF_BIT	BIT(3)
-
-#define ZX_GPON_MAC_BASE		0x920c0000
-#define ZX_GPON_MAC_SIZE		0x19000
-
-/* Offsets relative to ZX_GPON_MAC_BASE (0x920c0000) */
-#define ZX_GPON_INT_STATUS		0x00000 /* W1C, bits [8:0] */
-#define ZX_GPON_INT_MASK		0x00004 /* 0=enabled, 1=masked, bits [8:0] */
-#define  ZX_GPON_INT_ERR0		BIT(0)
-#define  ZX_GPON_INT_ERR1		BIT(1)
-#define  ZX_GPON_INT_EVT2		BIT(2)
-#define  ZX_GPON_INT_EVT3		BIT(3)
-#define  ZX_GPON_INT_ALARM1		BIT(5) /* reads RX_ALARM bit 4 */
-#define  ZX_GPON_INT_ALARM0		BIT(6) /* reads RX_ALARM bit 5 */
-#define  ZX_GPON_INT_PLOAM_RX		BIT(7)
-#define  ZX_GPON_INT_EVT8		BIT(8)
-#define  ZX_GPON_INT_RX_ENABLE_MASK	(ZX_GPON_INT_ALARM1 | ZX_GPON_INT_ALARM0 | \
-					 ZX_GPON_INT_PLOAM_RX | ZX_GPON_INT_EVT8)
-#define  ZX_GPON_INT_VALID_MASK		0x1ef
-
-#define ZX_GPON_RX_PSA_CFG		0x04000 /* [6:4]=M1(2), [10:8]=M2(5) */
-#define  ZX_GPON_RX_PSA_M1_MASK		GENMASK(6, 4)
-#define  ZX_GPON_RX_PSA_M1_SHIFT	4
-#define  ZX_GPON_RX_PSA_M2_MASK		GENMASK(10, 8)
-#define  ZX_GPON_RX_PSA_M2_SHIFT	8
-#define ZX_GPON_RX_ALARM_STATUS		0x04014 /* [5:0], bit5=alarm0, bit4=alarm1 */
-#define  ZX_GPON_ALARM0_BIT		BIT(5)
-#define  ZX_GPON_ALARM1_BIT		BIT(4)
-#define ZX_GPON_RX_FEC_CTRL		0x0401c
-#define ZX_GPON_RX_PLOAM_CFG		0x04024 /* [2:0]=0, bit3=1 */
-#define  ZX_GPON_RX_PLOAM_CFG_MASK	GENMASK(3, 0)
-#define  ZX_GPON_RX_PLOAM_CFG_INIT	BIT(3)
-#define ZX_GPON_DN_GTC_CNT		0x04038
-#define ZX_GPON_DN_PSYN_CNT		0x0403c
-#define ZX_GPON_DN_8K_FP_CNT		0x04040
-#define ZX_GPON_DN_DSYN_CNT		0x04044
-#define ZX_GPON_RX_SF_CNT		0x04048
-#define ZX_GPON_DN_SF_DIFF		0x04050
-#define ZX_GPON_FEC_CORR_BYTES		0x04054
-#define ZX_GPON_FEC_CORR_WORDS		0x04058
-#define ZX_GPON_FEC_UNCORR_WORDS	0x0405c
-#define ZX_GPON_FEC_TOTAL_WORDS		0x04060
-#define ZX_GPON_BIP_STATUS		0x04070
-#define ZX_GPON_BIP_CHECK_FRAMES	0x04074
-#define ZX_GPON_PLOAM_MSG_W0		0x04084
-#define ZX_GPON_PLOAM_MSG_W1		0x04088
-#define ZX_GPON_PLOAM_MSG_W2		0x0408c
-#define ZX_GPON_PLOAM_FIFO_ST		0x04094 /* bit0=1: message ready; write 0 to [1:0] to pop */
-#define  ZX_GPON_PLOAM_FIFO_READY	BIT(0)
-#define  ZX_GPON_PLOAM_FIFO_CLR_MASK	GENMASK(1, 0)
-#define ZX_GPON_PLOAM_DN_CNT		0x0409c
-#define ZX_GPON_PLOAM_BROAD_CNT		0x040c0
-#define ZX_GPON_PLOAM_ONUID_CNT		0x040c4
-#define ZX_GPON_PLOAM_IDLE_CNT		0x040c8
-#define ZX_GPON_PLOAM_LOST_FULL		0x040cc
-#define ZX_GPON_PLOAM_CPU_CNT		0x040d0
-#define ZX_GPON_PLOAM_LOST_CRC		0x040d4
-#define ZX_GPON_GEM_IDLE_CNT		0x08040
-#define ZX_GPON_GEM_VALID_CNT		0x08044
-#define ZX_GPON_ONU_STATE_ID		0x14000 /* [2:0] state, [23:16] ONU ID */
-#define ZX_GPON_LASER_CTRL		0x18000 /* bit 1: 1=force TX closed */
-#define  ZX_GPON_LASER_FORCE_CLOSE_BIT	BIT(1)
-#define ZX_GPON_SERIAL_NUM		0x18040
-
-#define ZX_SERDES_BASE			0x9fe00000
-#define ZX_SERDES_SIZE			0x100
-#define ZX_SERDES_ERR_RST		0x40 /* bit 31: 0->1 resets error counter */
-#define  ZX_SERDES_ERR_RST_BIT		BIT(31)
-#define ZX_SERDES_ERR_LO		0x60
-#define ZX_SERDES_ERR_HI		0x64
-#define ZX_SERDES_RX_STATUS		0x68 /* bit 4: RX ready */
-#define  ZX_SERDES_RX_READY_BIT		BIT(4)
-#define ZX_SERDES_PLL_STATUS		0x70 /* bit 24: PLL locked */
-#define  ZX_SERDES_PLL_LOCK_BIT		BIT(24)
-
-#define ZX_PLOAM_RING_SIZE		64
-#define ZX_PLOAM_MAX_DRAIN		16
+#include "zx279128s-gpon-regs.h"
 
 static bool enforce_tx_kill = true;
 module_param(enforce_tx_kill, bool, 0444);
@@ -123,47 +34,22 @@ static unsigned int poll_ms = 50;
 module_param(poll_ms, uint, 0444);
 MODULE_PARM_DESC(poll_ms, "PLOAM RX polling interval ms when no IRQ is bound (0=disable, default: 50)");
 
-struct zx_ploam_entry {
-	u64 seq;
-	s64 ts_ms;
-	u8 onu_id;
-	u8 msg_id;
-	u8 data[10];
-};
-
-struct zx_gpon_rx {
-	struct device *dev;
-	void __iomem *glb;
-	void __iomem *mac;
-	void __iomem *serdes;
-	u32 crm_rst_ctrl;
-	bool tx_kill_applied;
-	bool rx_init_applied;
-	int irq;
-	u32 irq_cnt;
-	u32 last_int_stat;
-	u32 alarm0_cnt;
-	u32 alarm1_cnt;
-	u32 evt8_cnt;
-
-	spinlock_t lock;
-	struct zx_ploam_entry ring[ZX_PLOAM_RING_SIZE];
-	u32 ring_head;
-	u32 ring_count;
-	u64 ploam_seq;
-	u64 ploam_dropped;
-
-	struct delayed_work poll_work;
-	bool polling;
-};
-
 static struct platform_device *gpon_pdev;
 
-static const char *gpon_onu_state_name(u32 state)
+const char *zx_gpon_onu_state_name(u32 state)
 {
 	static const char *const names[] = {
 		"O1-Initial", "O2-Standby", "O3-SerialNumber", "O4-Ranging",
 		"O5-Operation", "O6-POPUP", "O7-EmergencyStop", "Reserved"
+	};
+
+	return names[state & 0x7];
+}
+
+const char *zx_gpon_ponwrt_state_name(u32 state)
+{
+	static const char *const names[] = {
+		"o1", "o2", "o3", "o4", "o5", "o6", "o7", "unknown"
 	};
 
 	return names[state & 0x7];
@@ -206,7 +92,7 @@ static void zx_gpon_lock_tx_off(struct zx_gpon_rx *g)
 	g->tx_kill_applied = true;
 }
 
-static inline u32 serdes_err_cnt(struct zx_gpon_rx *g)
+u32 zx_gpon_serdes_err_cnt(struct zx_gpon_rx *g)
 {
 	u32 lo = readl(g->serdes + ZX_SERDES_ERR_LO);
 	u32 hi = readl(g->serdes + ZX_SERDES_ERR_HI);
@@ -297,7 +183,6 @@ static irqreturn_t zx_gpon_rx_irq(int irq, void *dev_id)
 	if (act & ZX_GPON_INT_PLOAM_RX)
 		zx_gpon_drain_ploam_locked(g);
 
-	/* W1C any unexpected unmasked bits we might see */
 	if (act & (ZX_GPON_INT_ERR0 | ZX_GPON_INT_ERR1 | ZX_GPON_INT_EVT2 | ZX_GPON_INT_EVT3))
 		writel(act & 0x0f, g->mac + ZX_GPON_INT_STATUS);
 
@@ -374,8 +259,8 @@ static ssize_t summary_show(struct device *dev, struct device_attribute *attr, c
 		"ploam_full=%u ploam_crc=%u gem_idle=%u gem_valid=%u\n",
 		!!(pll & ZX_SERDES_PLL_LOCK_BIT),
 		!!(rxst & ZX_SERDES_RX_READY_BIT),
-		serdes_err_cnt(g),
-		state, gpon_onu_state_name(state),
+		zx_gpon_serdes_err_cnt(g),
+		state, zx_gpon_onu_state_name(state),
 		(st_id >> 16) & 0xff,
 		!!(opt & ZX_PON_OPT_POWER_OFF_BIT),
 		!!(laser & ZX_GPON_LASER_FORCE_CLOSE_BIT),
@@ -419,7 +304,7 @@ static ssize_t serdes_show(struct device *dev, struct device_attribute *attr, ch
 		"r40=0x%08x r60=0x%08x r64=0x%08x r68=0x%08x r70=0x%08x\n",
 		!!(pll & ZX_SERDES_PLL_LOCK_BIT),
 		!!(rxst & ZX_SERDES_RX_READY_BIT),
-		serdes_err_cnt(g),
+		zx_gpon_serdes_err_cnt(g),
 		readl(g->serdes + 0x00), readl(g->serdes + 0x08),
 		readl(g->serdes + 0x0c), readl(g->serdes + 0x14),
 		readl(g->serdes + 0x20), readl(g->serdes + 0x24),
@@ -452,8 +337,9 @@ static ssize_t tx_kill_show(struct device *dev, struct device_attribute *attr, c
 	u32 laser = readl(g->mac + ZX_GPON_LASER_CTRL);
 
 	return sysfs_emit(buf,
-		"enforced=%u opt_pwr_cfg=0x%08x (off=%u) laser_ctrl=0x%08x (force_close=%u)\n",
+		"enforced=%u allow_lab_tx=%u opt_pwr_cfg=0x%08x (off=%u) laser_ctrl=0x%08x (force_close=%u)\n",
 		g->tx_kill_applied ? 1 : 0,
+		g->allow_lab_tx ? 1 : 0,
 		opt, !!(opt & ZX_PON_OPT_POWER_OFF_BIT),
 		laser, !!(laser & ZX_GPON_LASER_FORCE_CLOSE_BIT));
 }
@@ -486,7 +372,53 @@ static ssize_t regs_show(struct device *dev, struct device_attribute *attr, char
 }
 static DEVICE_ATTR_RO(regs);
 
-/* Non-destructive peek of raw DS PLOAM FIFO registers and ready bit */
+/* Read-only snapshot of Stage 3C ranging/EqD/OMCC/burst/T-CONT registers */
+static ssize_t stage3c_regs_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct zx_gpon_rx *g = dev_get_drvdata(dev);
+	u32 omci_cfg = readl(g->mac + ZX_GPON_OMCI_PORT_CFG);
+
+	return sysfs_emit(buf,
+		"rsp_time=%u eqd=%u pre_eqd=%u rand_dly=%u rand_en=%u\n"
+		"omci_port_id=%u omci_drop=%u gem_eth_len=0x%08x gem_omci_len=0x%08x\n"
+		"tx_preamble=0x%02x:%08x tx_delim=len=%u,pat=0x%06x tx_ploam_free=0x%08x\n"
+		"static_tcont=0x%08x sn_cfg=0x%08x:0x%08x\n"
+		"alloc_rcv=%u alloc_crc_err=%u alloc_cfg_err=%u alloc_miss=%u alloc_distx=%u alloc_full=%u\n"
+		"tx_burst=%u tcnt_bw=%u burst_eop_err=%u tx_gem=%u tx_gem_bytes=%u rx_eth_ok=%u rx_eth_fcs=%u rx_omci_ok=%u\n",
+		readl(g->mac + ZX_GPON_RESPONSE_TIME) & 0x3fff,
+		readl(g->mac + ZX_GPON_RX_EQD) & 0xffffff,
+		readl(g->mac + ZX_GPON_PRE_EQD) & 0xffffff,
+		readl(g->mac + ZX_GPON_TX_RAND_DELAY_VAL) & 0xff,
+		readl(g->mac + ZX_GPON_TX_RAND_DELAY_EN) & 0x1,
+		(u32)((omci_cfg & ZX_GPON_OMCI_PORT_ID_MASK) >> 20),
+		!!(omci_cfg & ZX_GPON_OMCI_DROP_BIT),
+		readl(g->mac + ZX_GPON_GEM_ETH_FRAME_LEN),
+		readl(g->mac + ZX_GPON_GEM_OMCI_FRAME_LEN),
+		readl(g->mac + ZX_GPON_TX_PREAMBLE_W1) & 0xff,
+		readl(g->mac + ZX_GPON_TX_PREAMBLE_W0) & 0x3ffffff,
+		readl(g->mac + ZX_GPON_TX_DELIM_LEN) & 0x3,
+		readl(g->mac + ZX_GPON_TX_DELIM_PAT) & 0xffffff,
+		readl(g->mac + ZX_GPON_TX_PLOAM_FREE),
+		readl(g->mac + ZX_GPON_STATIC_TCONT),
+		readl(g->mac + ZX_GPON_SERIAL_NUM_W0),
+		readl(g->mac + ZX_GPON_SERIAL_NUM_W1),
+		readl(g->mac + ZX_GPON_ALLOC_RCV_CNT),
+		readl(g->mac + ZX_GPON_ALLOC_CRC_ERR_CNT),
+		readl(g->mac + ZX_GPON_ALLOC_CFG_ERR_CNT),
+		readl(g->mac + ZX_GPON_ALLOC_MISS_CNT),
+		readl(g->mac + ZX_GPON_ALLOC_DISTX_CNT),
+		readl(g->mac + ZX_GPON_ALLOC_FULL_CNT),
+		readl(g->mac + ZX_GPON_UGTC_TX_BURST_CNT) & 0xffff,
+		readl(g->mac + ZX_GPON_TCNT_ALLOC_BW_CNT) & 0xffff,
+		readl(g->mac + ZX_GPON_BURST_EOP_ERR_CNT) & 0x1,
+		readl(g->mac + ZX_GPON_TX_GEM_FRAMES_CNT),
+		readl(g->mac + ZX_GPON_TX_GEM_BYTES_CNT),
+		readl(g->mac + ZX_GPON_RX_ETH_OK_CNT),
+		readl(g->mac + ZX_GPON_RX_ETH_FCS_ERR_CNT),
+		readl(g->mac + ZX_GPON_RX_OMCI_OK_CNT));
+}
+static DEVICE_ATTR_RO(stage3c_regs);
+
 static ssize_t ploam_fifo_raw_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct zx_gpon_rx *g = dev_get_drvdata(dev);
@@ -561,6 +493,7 @@ static struct attribute *zx_gpon_rx_attrs[] = {
 	&dev_attr_serdes_err_reset.attr,
 	&dev_attr_tx_kill.attr,
 	&dev_attr_regs.attr,
+	&dev_attr_stage3c_regs.attr,
 	&dev_attr_ploam_fifo_raw.attr,
 	&dev_attr_ploam_log.attr,
 	&dev_attr_clear_ploam_log.attr,
@@ -581,6 +514,7 @@ static int zx_gpon_rx_probe(struct platform_device *pdev)
 
 	g->dev = &pdev->dev;
 	g->irq = -1;
+	g->allow_lab_tx = false; /* Hard-disabled until lab OLT Stage 3C */
 	spin_lock_init(&g->lock);
 	INIT_DELAYED_WORK(&g->poll_work, zx_gpon_poll_fn);
 
@@ -596,7 +530,6 @@ static int zx_gpon_rx_probe(struct platform_device *pdev)
 	if (!g->glb || !g->mac || !g->serdes)
 		return -ENOMEM;
 
-	/* Always enforce TX kill before touching any RX control registers */
 	if (enforce_tx_kill)
 		zx_gpon_lock_tx_off(g);
 
@@ -614,7 +547,6 @@ static int zx_gpon_rx_probe(struct platform_device *pdev)
 				 irq, ret);
 		} else {
 			g->irq = irq;
-			/* Unmask only RX alarm/PLOAM bits in MAC and GMAC bit in top PON mask */
 			mask = readl(g->mac + ZX_GPON_INT_MASK);
 			mask |= 0x1ff;
 			mask &= ~ZX_GPON_INT_RX_ENABLE_MASK;
@@ -626,18 +558,20 @@ static int zx_gpon_rx_probe(struct platform_device *pdev)
 		}
 	}
 
-	/* Safe polling fallback when no DT IRQ is provided */
 	if (g->irq < 0 && poll_ms) {
 		g->polling = true;
 		schedule_delayed_work(&g->poll_work, msecs_to_jiffies(poll_ms));
 	}
 
-	/* Re-check TX kill stayed locked after RX init */
 	if (enforce_tx_kill)
 		zx_gpon_lock_tx_off(g);
 
+	ret = zx_gpon_genl_init(g);
+	if (ret)
+		dev_warn(&pdev->dev, "xpon genl registration failed (%d)\n", ret);
+
 	dev_info(&pdev->dev,
-		 "ZX279128S GPON RX ready (crm_2c=0x%08x pll=%u rx_ready=%u "
+		 "ZX279128S GPON RX+genl ready (crm_2c=0x%08x pll=%u rx_ready=%u "
 		 "rx_init=%u irq=%d poll_ms=%u opt_off=%u tx_close=%u onu_state=%s)\n",
 		 g->crm_rst_ctrl,
 		 !!(readl(g->serdes + ZX_SERDES_PLL_STATUS) & ZX_SERDES_PLL_LOCK_BIT),
@@ -647,7 +581,7 @@ static int zx_gpon_rx_probe(struct platform_device *pdev)
 		 g->polling ? poll_ms : 0,
 		 !!(readl(g->glb + ZX_PON_OPT_POWER_CFG) & ZX_PON_OPT_POWER_OFF_BIT),
 		 !!(readl(g->mac + ZX_GPON_LASER_CTRL) & ZX_GPON_LASER_FORCE_CLOSE_BIT),
-		 gpon_onu_state_name(readl(g->mac + ZX_GPON_ONU_STATE_ID) & 0x7));
+		 zx_gpon_onu_state_name(readl(g->mac + ZX_GPON_ONU_STATE_ID) & 0x7));
 	return 0;
 }
 
@@ -655,6 +589,8 @@ static void zx_gpon_rx_remove(struct platform_device *pdev)
 {
 	struct zx_gpon_rx *g = platform_get_drvdata(pdev);
 	u32 mask;
+
+	zx_gpon_genl_exit();
 
 	g->polling = false;
 	cancel_delayed_work_sync(&g->poll_work);
@@ -695,7 +631,6 @@ static int __init zx_gpon_rx_init(void)
 	if (ret)
 		return ret;
 
-	/* If no DT node exists yet, self-register for standalone polling bring-up */
 	np = of_find_compatible_node(NULL, NULL, "zte,zx279128s-gpon-rx");
 	if (np) {
 		of_node_put(np);
@@ -720,5 +655,5 @@ static void __exit zx_gpon_rx_exit(void)
 module_init(zx_gpon_rx_init);
 module_exit(zx_gpon_rx_exit);
 
-MODULE_DESCRIPTION("Clean-room ZX279128S GPON MAC/SerDes RX driver (Stage 3B)");
+MODULE_DESCRIPTION("Clean-room ZX279128S GPON RX + xpon Generic Netlink driver");
 MODULE_LICENSE("GPL");

@@ -17,7 +17,8 @@ Dual-slot persistent OpenWrt (`sanechips` target, Linux 6.18.55) port for the **
   - `zx279128s-gpon-rx` bound to DT node `gpon-rx@920c0000` (`GIC_SPI 34` / `GIC-0 66 Level`, with `50 ms` polling fallback if DT IRQ is absent)
   - Verified live on Slot 0 (no fiber attached): `pll_lock=1`, `rx_ready=1`, `serdes_err=0`, `rx_init=1`, `onu_state=0(O1-Initial)`, `onu_id=255`, `rx_psa_cfg=0x07d0052c`, `rx_alarm=0x30`, `irq_cnt=1 a0=1 a1=1` (zero IRQ storm)
   - **4-layer TX kill lock** kept active: `gpio3.2` `out lo`, `GN25L95 A2h[0x6e]` bit 6 (`TX_DISABLE`), `0x92040068` bit 3 (`opt_pwr_off=1`), and `0x920d8000` bit 1 (`tx_force_close=1`)
-  - Exposes `summary`, `serdes`, `tx_kill`, `regs`, `ploam_fifo_raw`, `ploam_log` (64-entry ITU-T G.984.3 decoder), `serdes_err_reset`, and `clear_ploam_log` under `/sys/bus/platform/drivers/zx279128s-gpon-rx/920c0000.gpon-rx/`
+  - Exposes `summary`, `serdes`, `tx_kill`, `regs`, `stage3c_regs` (read-only ranging/EqD/T-CONT/OMCC/burst diagnostics), `ploam_fifo_raw`, `ploam_log` (64-entry ITU-T G.984.3 decoder), `serdes_err_reset`, and `clear_ploam_log` under `/sys/bus/platform/drivers/zx279128s-gpon-rx/920c0000.gpon-rx/`
+  - Also registers a clean-room **`"xpon"` Generic Netlink v1** skeleton (`GET_LINE`, `SET_LINE`, `GET_STATUS`) wire-compatible with `pbs05/openwrt-pon-userspace` (`airoha-ponctl` / `luci-app-pon`), verified live with `tools/xpon_probe.c` (`family_id=27`, `SET_LINE` rejects non-GPON with `-EOPNOTSUPP`, `tx_gate_enabled=0`, `upstream_tx_armed=0`)
 - **Ethernet**: 4× integrated GbE PHYs (`MDIO 0x0a..0x0d`, chassis `LAN1` = `lan4` / `phy13` @ `1Gbps/Full`)
 - **Wi-Fi**:
   - `radio0` (`0001:01:00.0`): MediaTek **`MT7603EN`** (`14c3:7603`, 2.4 GHz `HT20`, `kmod-mt7603`, `/wlan/caldata` 512 B)
