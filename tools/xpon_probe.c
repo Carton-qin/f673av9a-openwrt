@@ -88,9 +88,15 @@ static void dump_attrs(const unsigned char *p, int len, const char *prefix, int 
 				else if (!strcmp(prefix, "counters") && t < 16) nm = cnt_names[t];
 			}
 			if (dlen == 1) printf("  %s: %u\n", nm, *(const uint8_t *)v);
-			else if (dlen == 4 && !strcmp(nm, "error")) printf("  %s: %d\n", nm, *(const int32_t *)v);
-			else if (dlen == 4 && !strcmp(nm, "last_start_error")) printf("  %s: %d\n", nm, *(const int32_t *)v);
-			else if (dlen == 4) printf("  %s: %u\n", nm, *(const uint32_t *)v);
+			else if (dlen == 4 && !strcmp(nm, "temp_8472")) {
+				int32_t sv = *(const int32_t *)v;
+				printf("  %s: %d (%.2f C)\n", nm, sv, (double)sv / 256.0);
+			} else if (dlen == 4 && !strcmp(nm, "vcc_8472")) {
+				uint32_t uv = *(const uint32_t *)v;
+				printf("  %s: %u (%.4f V)\n", nm, uv, (double)uv * 0.0001);
+			} else if (dlen == 4 && (!strcmp(nm, "error") || !strcmp(nm, "last_start_error"))) {
+				printf("  %s: %d\n", nm, *(const int32_t *)v);
+			} else if (dlen == 4) printf("  %s: %u\n", nm, *(const uint32_t *)v);
 			else if (dlen == 8) printf("  %s: %llu\n", nm, (unsigned long long)*(const uint64_t *)v);
 			else printf("  %s: %.*s\n", nm, dlen, (const char *)v);
 		}
@@ -99,12 +105,12 @@ static void dump_attrs(const unsigned char *p, int len, const char *prefix, int 
 	}
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	int fd, n, alen;
 	unsigned char attrs[64], rx[4096];
 	uint16_t fam_id = 0;
-	uint32_t ifidx = 0;
+	uint32_t ifidx = (argc > 1) ? (uint32_t)strtoul(argv[1], NULL, 0) : 0;
 	uint8_t mode;
 	struct nlmsghdr *nlh;
 	struct nlattr *na;

@@ -124,8 +124,13 @@ static bool zx_xpon_match_ifindex(struct net *net, u32 ifindex)
 {
 	struct net_device *dev;
 
-	/* Allow ifindex=0 during Stage 3B before pon0 netdev exists */
+	/* Allow ifindex=0 as shorthand for the primary GPON instance */
 	if (ifindex == 0)
+		return true;
+
+	if (zx_xpon_g && zx_xpon_g->pon_dev &&
+	    dev_net(zx_xpon_g->pon_dev) == net &&
+	    zx_xpon_g->pon_dev->ifindex == ifindex)
 		return true;
 
 	dev = dev_get_by_name(net, "pon0");
@@ -136,6 +141,13 @@ static bool zx_xpon_match_ifindex(struct net *net, u32 ifindex)
 		return match;
 	}
 	return false;
+}
+
+static u32 zx_xpon_active_ifindex(struct zx_gpon_rx *g, u32 req_ifindex)
+{
+	if (req_ifindex)
+		return req_ifindex;
+	return g->pon_dev ? (u32)g->pon_dev->ifindex : 0;
 }
 
 static int zx_xpon_get_line(struct sk_buff *skb, struct genl_info *info)
@@ -170,7 +182,8 @@ static int zx_xpon_get_line(struct sk_buff *skb, struct genl_info *info)
 		return -EMSGSIZE;
 	}
 
-	ret = nla_put_u32(reply, ZX_XPON_ATTR_IFINDEX, ifindex) ?:
+	ret = nla_put_u32(reply, ZX_XPON_ATTR_IFINDEX,
+			  zx_xpon_active_ifindex(g, ifindex)) ?:
 	      nla_put_u8(reply, ZX_XPON_ATTR_MODE, ZX_XPON_MODE_GPON);
 	if (!ret && g->rx_init_applied)
 		ret = nla_put_u8(reply, ZX_XPON_ATTR_ACTIVE_MODE, ZX_XPON_MODE_GPON);
@@ -287,11 +300,30 @@ static int zx_xpon_get_status(struct sk_buff *skb, struct genl_info *info)
 	grp = nla_nest_start(reply, ZX_XPON_ATTR_FRONTEND);
 	if (!grp)
 		goto out_err;
-	/* GN25L95 DDM hookup happens in Stage 3E; keep TX gate explicitly 0 */
-	if (nla_put_s32(reply, XPON_FRONTEND_ERROR, -ENODEV) ||
-	    nla_put_string(reply, XPON_FRONTEND_CALIBRATION, "external-gn25l95") ||
-	    nla_put_u8(reply, XPON_FRONTEND_TX_GATE_ENABLED, tx_armed ? 1 : 0))
-		goto out_err;
+	{
+		s32 temp_raw = 0;
+		u32 vcc_raw = 0, bias_raw = 0, tx_raw = 0, rx_raw = 0;
+		bool cal_loaded = false, tx_dis = true;
+		int ddm_ret;
+
+		ddm_ret = gn25l95_read_sff8472(&temp_raw, &vcc_raw, &bias_raw,
+					       &tx_raw, &rx_raw,
+					       &cal_loaded, &tx_dis);
+		if (nla_put_s32(reply, XPON_FRONTEND_ERROR, ddm_ret) ||
+		    nla_put_string(reply, XPON_FRONTEND_CALIBRATION,
+				   (!ddm_ret && cal_loaded) ? "loaded" : "uncalibrated"))
+			goto out_err;
+		if (!ddm_ret) {
+			if (nla_put_u8(reply, XPON_FRONTEND_TX_GATE_ENABLED,
+				       (tx_armed && !tx_dis) ? 1 : 0) ||
+			    nla_put_s32(reply, XPON_FRONTEND_TEMPERATURE_8472, temp_raw) ||
+			    nla_put_u32(reply, XPON_FRONTEND_VOLTAGE_8472, vcc_raw) ||
+			    nla_put_u32(reply, XPON_FRONTEND_TX_BIAS_8472, bias_raw) ||
+			    nla_put_u32(reply, XPON_FRONTEND_TX_POWER_8472, tx_raw) ||
+			    nla_put_u32(reply, XPON_FRONTEND_RX_POWER_8472, rx_raw))
+				goto out_err;
+		}
+	}
 	nla_nest_end(reply, grp);
 
 	grp = nla_nest_start(reply, ZX_XPON_ATTR_REGISTRATION);
@@ -312,8 +344,10 @@ static int zx_xpon_get_status(struct sk_buff *skb, struct genl_info *info)
 	grp = nla_nest_start(reply, ZX_XPON_ATTR_DATAPATH);
 	if (!grp)
 		goto out_err;
-	if (nla_put_u8(reply, XPON_DATAPATH_DATA_PATH_CONFIGURED, 0) ||
-	    nla_put_u8(reply, XPON_DATAPATH_SERVICE_READY, 0))
+	if (nla_put_u8(reply, XPON_DATAPATH_DATA_PATH_CONFIGURED,
+		       g->data_path_configured ? 1 : 0) ||
+	    nla_put_u8(reply, XPON_DATAPATH_SERVICE_READY,
+		       g->service_ready ? 1 : 0))
 		goto out_err;
 	nla_nest_end(reply, grp);
 

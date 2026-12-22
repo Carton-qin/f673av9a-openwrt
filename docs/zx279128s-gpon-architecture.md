@@ -166,12 +166,21 @@ Derived from `asicGlbDb_12xs` (`zte_gpon_12x_12xs.ko`, byte offsets relative to 
 | `0x1c440` | `STATIC_TCONT` | Packed 5-bit static T-CONT IDs | `0x00010203` |
 | `0x1c480` / `0x1c4c0` | `TX_TCONT_SDU` / `GEM` | Per-T-CONT upstream counters | `0` / `0` |
 
-### 2.8 Live `"xpon"` Generic Netlink v1 Verification
-`drivers/zx279128s-gpon-rx/src/zx279128s-gpon-genl.c` implements the upstream `pbs05/openwrt-pon-userspace` Generic Netlink `"xpon"` v1 family (verified live with `tools/xpon_probe.c` on `F673AV9a`, `family_id=27`):
-- `GET_LINE(ifindex=0)` → `mode=1 (gpon)`, `active_mode=1 (gpon)`.
-- `SET_LINE(mode=2)` (XG-PON) → `-EOPNOTSUPP` (`-95`); `SET_LINE(mode=1)` (GPON) → `0`.
-- `GET_STATUS(ifindex=0)` → returns all 5 nested groups (`line`, `frontend`, `registration`, `datapath`, `counters`): `configured_mode=gpon`, `lifecycle=rx-only-locked`, `rx_active=1`, `phy_ready=1`, `xgtc_sync=hunt`, `tx_gate_enabled=0`, `upstream_tx_armed=0`, `onu_state=o1`, `rx_start_count=1`, `mac_errors=0`.
-- `FRONTEND` currently reports `error=-ENODEV` (`external-gn25l95`) until `gn25l95-ddm` registers a read-only DDM callback in Stage 3E; `tx_gate_enabled` and `upstream_tx_armed` remain strictly `0`.
+### 2.8 Live `"xpon"` Generic Netlink v1 + `pon0` / `omci0` Verification
+`drivers/zx279128s-gpon-rx/src/zx279128s-gpon-genl.c` and `zx279128s-gpon-net.c` implement the complete upstream `pbs05/openwrt-pon-userspace` control/sysfs skeleton (with `gn25l95-ddm` exporting read-only `gn25l95_read_sff8472` via `EXPORT_SYMBOL_GPL`):
+
+- **Netdevs (`pon0` / `omci0`, carrier strictly OFF until Stage 3C O5)**:
+  - `pon0` (`ifindex=6` on cold boot, `ARPHRD_ETHER`, `mtu=1500`) exposes `/sys/class/net/pon0/xpon/`:
+    - `data_path` (RW: validates `alloc_id:gem_id:vlan_id:pbit_hex[:mcast]`, accepts `clear`, returns `-EAGAIN` while waiting for O5/Alloc-ID)
+    - `service_ready` (RW: rejects `1` with `-EAGAIN` when `data_path` is unconfigured)
+    - `omci_msk` (WO `0200`: requires exactly 32 hex chars / 16-byte MSK, never logs key)
+    - `active_serial_number` (RO: `none` when `0x920d8040/44` are zero)
+  - `omci0@pon0` (`ARPHRD_NONE`, `IFF_POINTOPOINT | IFF_NOARP`, `mtu=1980`, `iflink == pon0.ifindex`) validates Baseline (`0x0a`, 44/48 B) and Extended (`0x0b`, ≤1980 B) OMCI PDUs and drops cleanly while carrier is OFF.
+- **Generic Netlink `"xpon"` v1** (verified live across cold soft reboot with `tools/xpon_probe.c`, `gn25l95_ddm` auto-loading before `zx279128s_gpon_rx`):
+  - `GET_LINE(pon0.ifindex)` → `mode=1 (gpon)`, `active_mode=1 (gpon)`; wrong `ifindex` → `-ENODEV` (`-19`).
+  - `SET_LINE(mode=2)` (XG-PON) → `-EOPNOTSUPP` (`-95`); `SET_LINE(mode=1)` (GPON) → `0`.
+  - `GET_STATUS(pon0.ifindex)` returns all 5 nested groups including live **SFF-8472 `FRONTEND` telemetry**: `error=0`, `calibration=loaded`, `tx_gate_enabled=0`, `temp_8472=7716 (30.14 C)`, `vcc_8472=32292 (3.2292 V)`, `tx_bias_8472=0`, `tx_pwr_8472=0`, `rx_pwr_8472=0`, `sync_losses=1`.
+  - `upstream_tx_armed=0`, `onu_state=o1`, `lifecycle=rx-only-locked`.
 
 ## 3. Target `pbs05/ponwrt` Integration Contract (Verified Upstream ABI)
 

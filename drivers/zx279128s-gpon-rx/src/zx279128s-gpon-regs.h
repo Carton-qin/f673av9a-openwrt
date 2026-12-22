@@ -209,6 +209,14 @@ struct zx_gpon_rx {
 
 	struct delayed_work poll_work;
 	bool polling;
+
+	/* Stage 3D/3E PonWrt skeleton netdevs & control state */
+	struct net_device *pon_dev;
+	struct net_device *omci_dev;
+	bool data_path_configured;
+	bool service_ready;
+	bool omci_msk_set;
+	u8 omci_msk[16];
 };
 
 /* Shared helpers */
@@ -216,8 +224,17 @@ const char *zx_gpon_onu_state_name(u32 state);
 const char *zx_gpon_ponwrt_state_name(u32 state);
 u32 zx_gpon_serdes_err_cnt(struct zx_gpon_rx *g);
 
+/* Exported by gn25l95-ddm (read-only SFF-8472 DDM snapshot) */
+extern int gn25l95_read_sff8472(s32 *temp_8472, u32 *vcc_8472, u32 *tx_bias_8472,
+				u32 *tx_pwr_8472, u32 *rx_pwr_8472,
+				bool *cal_loaded, bool *tx_disabled);
+
 /* Generic Netlink "xpon" v1 ABI matching pbs05/openwrt-pon-userspace */
 int zx_gpon_genl_init(struct zx_gpon_rx *g);
 void zx_gpon_genl_exit(void);
+
+/* pon0 / omci0 skeleton netdevs + /sys/class/net/pon0/xpon/ attributes */
+int zx_gpon_net_init(struct zx_gpon_rx *g);
+void zx_gpon_net_exit(struct zx_gpon_rx *g);
 
 #endif /* _ZX279128S_GPON_REGS_H_ */

@@ -9,7 +9,7 @@ include $(INCLUDE_DIR)/package.mk
 define KernelPackage/zx279128s-gpon-rx
   SUBMENU:=Network Devices
   TITLE:=ZX279128S GPON MAC/SerDes RX monitor (Stage 3B, TX kill locked)
-  DEPENDS:=@TARGET_sanechips
+  DEPENDS:=@TARGET_sanechips +kmod-gn25l95-ddm
   FILES:=$(PKG_BUILD_DIR)/zx279128s-gpon-rx.ko
   AUTOLOAD:=$(call AutoProbe,zx279128s-gpon-rx)
 endef

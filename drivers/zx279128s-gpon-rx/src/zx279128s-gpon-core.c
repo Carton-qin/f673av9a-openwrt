@@ -566,6 +566,10 @@ static int zx_gpon_rx_probe(struct platform_device *pdev)
 	if (enforce_tx_kill)
 		zx_gpon_lock_tx_off(g);
 
+	ret = zx_gpon_net_init(g);
+	if (ret)
+		dev_warn(&pdev->dev, "pon0/omci0 skeleton init failed (%d)\n", ret);
+
 	ret = zx_gpon_genl_init(g);
 	if (ret)
 		dev_warn(&pdev->dev, "xpon genl registration failed (%d)\n", ret);
@@ -591,6 +595,7 @@ static void zx_gpon_rx_remove(struct platform_device *pdev)
 	u32 mask;
 
 	zx_gpon_genl_exit();
+	zx_gpon_net_exit(g);
 
 	g->polling = false;
 	cancel_delayed_work_sync(&g->poll_work);

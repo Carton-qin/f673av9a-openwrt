@@ -43,6 +43,9 @@ struct gn25l95_data {
 	bool cal_loaded;
 };
 
+static DEFINE_MUTEX(g_gn25l95_ref_lock);
+static struct gn25l95_data *g_gn25l95_dev;
+
 static int gn25l95_read_bytes(struct i2c_adapter *adap, u16 addr, u8 reg, u8 *buf, int len)
 {
 	struct i2c_msg msgs[2] = {
@@ -517,11 +520,62 @@ static int gn25l95_probe(struct i2c_client *client)
 	if (IS_ERR(hwmon_dev))
 		return PTR_ERR(hwmon_dev);
 
+	mutex_lock(&g_gn25l95_ref_lock);
+	g_gn25l95_dev = data;
+	mutex_unlock(&g_gn25l95_ref_lock);
+
 	dev_info(&client->dev,
 		 "GN25L95 read-only DDM ready (A0[0]=0x%02x chip_id=0x%02x ready=0x%02x; TX laser locked OFF)\n",
 		 probe_a0, id, ready);
 	return 0;
 }
+
+static void gn25l95_remove(struct i2c_client *client)
+{
+	struct gn25l95_data *data = i2c_get_clientdata(client);
+
+	mutex_lock(&g_gn25l95_ref_lock);
+	if (g_gn25l95_dev == data)
+		g_gn25l95_dev = NULL;
+	mutex_unlock(&g_gn25l95_ref_lock);
+}
+
+/* Clean-room read-only SFF-8472 snapshot for xpon Generic Netlink FRONTEND */
+int gn25l95_read_sff8472(s32 *temp_8472, u32 *vcc_8472, u32 *tx_bias_8472,
+			 u32 *tx_pwr_8472, u32 *rx_pwr_8472,
+			 bool *cal_loaded, bool *tx_disabled);
+int gn25l95_read_sff8472(s32 *temp_8472, u32 *vcc_8472, u32 *tx_bias_8472,
+			 u32 *tx_pwr_8472, u32 *rx_pwr_8472,
+			 bool *cal_loaded, bool *tx_disabled)
+{
+	struct gn25l95_data *data;
+	u8 raw[16];
+	int ret;
+
+	mutex_lock(&g_gn25l95_ref_lock);
+	data = g_gn25l95_dev;
+	if (!data) {
+		mutex_unlock(&g_gn25l95_ref_lock);
+		return -ENODEV;
+	}
+
+	mutex_lock(&data->lock);
+	ret = gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2,
+				 GN25L95_A2_TEMP, raw, sizeof(raw));
+	if (!ret) {
+		*temp_8472 = (s16)(((u16)raw[0] << 8) | raw[1]);
+		*vcc_8472 = ((u16)raw[2] << 8) | raw[3];
+		*tx_bias_8472 = ((u16)raw[4] << 8) | raw[5];
+		*tx_pwr_8472 = ((u16)raw[6] << 8) | raw[7];
+		*rx_pwr_8472 = ((u16)raw[8] << 8) | raw[9];
+		*cal_loaded = data->cal_loaded;
+		*tx_disabled = !!(raw[14] & GN25L95_TX_DISABLE_BIT);
+	}
+	mutex_unlock(&data->lock);
+	mutex_unlock(&g_gn25l95_ref_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(gn25l95_read_sff8472);
 
 static const struct of_device_id gn25l95_of_match[] = {
 	{ .compatible = "semtech,gn25l95-ddm" },
@@ -542,6 +596,7 @@ static struct i2c_driver gn25l95_driver = {
 		.dev_groups = gn25l95_groups,
 	},
 	.probe = gn25l95_probe,
+	.remove = gn25l95_remove,
 	.id_table = gn25l95_id,
 };
 module_i2c_driver(gn25l95_driver);
