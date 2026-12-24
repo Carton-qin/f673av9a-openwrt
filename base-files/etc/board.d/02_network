@@ -33,7 +33,12 @@ f673_setup_macs() {
 	""|00:00:00:00:00:00|ff:ff:ff:ff:ff:ff)
 		;;
 	*)
+		# Reserve base+1/+2 for MT7603E (2.4G) and MT7663E (5G) factory EEPROM MACs.
 		ucidef_set_interface_macaddr "lan" "$lan_mac"
+		ucidef_set_network_device_mac "lan1" "$(macaddr_add "$lan_mac" 3)"
+		ucidef_set_network_device_mac "lan2" "$(macaddr_add "$lan_mac" 4)"
+		ucidef_set_network_device_mac "lan3" "$(macaddr_add "$lan_mac" 5)"
+		ucidef_set_network_device_mac "lan4" "$(macaddr_add "$lan_mac" 6)"
 		;;
 	esac
 }

@@ -346,39 +346,38 @@
 };
 
 /*
- * Note: chassis LAN1 is verified live to map to gmac_port3 / PHY 0x0d (lan4).
- * Exact LAN2..LAN4 mapping will be verified after Phase 2 flash; by default
- * OpenWrt bridges all 4 ports on lan at 192.168.100.250 (no DHCP server) to
- * avoid disrupting an upstream router. Ethernet WAN PPPoE can be switched on
- * by assigning lan1 (or any port) to wan in LuCI or /etc/config/network.
+ * Chassis LAN1..LAN4 map in reverse to gmac_port3..gmac_port0 (PHY 0x0d..0x0a),
+ * verified directly on F673AV9a hardware. By default OpenWrt bridges all 4
+ * ports on lan at 192.168.100.250 (no DHCP server) to avoid disrupting an
+ * upstream router. Any port can be assigned to WAN in LuCI or UCI.
  */
 &gmac {
 	status = "okay";
 };
 
 &gmac_port0 {
-	label = "lan1";
+	label = "lan4";
 	phy-handle = <&phy10>;
 	phy-mode = "internal";
 	status = "okay";
 };
 
 &gmac_port1 {
-	label = "lan2";
+	label = "lan3";
 	phy-handle = <&phy11>;
 	phy-mode = "internal";
 	status = "okay";
 };
 
 &gmac_port2 {
-	label = "lan3";
+	label = "lan2";
 	phy-handle = <&phy12>;
 	phy-mode = "internal";
 	status = "okay";
 };
 
 &gmac_port3 {
-	label = "lan4";
+	label = "lan1";
 	phy-handle = <&phy13>;
 	phy-mode = "internal";
 	status = "okay";
