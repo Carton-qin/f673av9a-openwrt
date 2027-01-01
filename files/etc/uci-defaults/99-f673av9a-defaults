@@ -31,6 +31,26 @@ set luci.main.mediaurlbase='/luci-static/design'
 commit luci
 EOF
 
+# OpenWrt's /bin/config_generate copies network.lan.macaddr onto every bridge
+# port, overriding network_device.lan1..lan4 from /etc/board.json. Restore
+# distinct per-port MACs (and keep br-lan on base MAC) after config generation.
+if [ -r /etc/board.json ] && command -v jsonfilter >/dev/null 2>&1; then
+	br_mac=$(jsonfilter -i /etc/board.json -e '@.network.lan.macaddr' 2>/dev/null)
+	[ -n "$br_mac" ] && {
+		for s in $(uci show network | sed -n "s/^\(network\.@device\[[0-9]*\]\)\.name='br-lan'$/\1/p"); do
+			uci set "${s}.macaddr=${br_mac}"
+		done
+	}
+	for p in lan1 lan2 lan3 lan4; do
+		pmac=$(jsonfilter -i /etc/board.json -e "@.network_device.${p}.macaddr" 2>/dev/null)
+		[ -n "$pmac" ] || continue
+		for s in $(uci show network | sed -n "s/^\(network\.@device\[[0-9]*\]\)\.name='${p}'$/\1/p"); do
+			uci set "${s}.macaddr=${pmac}"
+		done
+	done
+	uci commit network
+fi
+
 [ -x /etc/init.d/gn25l95-cal ] && /etc/init.d/gn25l95-cal enable
 
 exit 0

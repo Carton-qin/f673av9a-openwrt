@@ -5,7 +5,8 @@
 > **重要提示（卡死 / 自动复位重启修复）**
 > - 提交 **`68a8be4`**（[003-wifi-mt76-serialize-mmio-reads-with-l2c-io-lock.patch](patches/mt76/003-wifi-mt76-serialize-mmio-reads-with-l2c-io-lock.patch)）已修复 `ZX279128S` 上 `mt76` 并发读写 PCIe 与 L2C-310 缓存维护冲突导致**整机卡死（开看门狗则表现为定时复位重启）**的问题。
 > - 提交 **`e033495`** 已将 `lan1`–`lan4` 与外壳丝印 **1:1 对齐**、分配独立固定 MAC，并修复 `mt7603e`（2.4G）`512 B` 校准文件未加载导致的随机 MAC 问题。
-> - 近期提交带 `[skip ci]`，**GitHub Actions 中旧的预编译产物不包含以上修复**，请拉取最新 `main` 分支自行编译（或重新触发 Actions 构建）。
+> - 提交 **`491a33b`** 已集成 **`luci-theme-design` v7.2** 默认主题（保留 `bootstrap` 作备选，支持亮/暗色切换），将 GPON 状态与配置合并为 **`网络 → PON 光口接入`**（对齐 ZWRT 三标签页布局），并新增 `paramtag` MAC 合法性校验（过滤 `vid=53` 等批次的 ASCII 误读）。
+> - 近期提交带 `[skip ci]`，**GitHub Actions 中旧的预编译产物不包含以上修复**，请拉取最新 `main` 分支自行编译或下载最新 Release。
 
 ## 已在实机验证的硬件状态（Slot 0 启动）
 - **SoC / 多核**：中兴微电子 `ZX279128S`（`cpuid=27912810`，双核 Cortex-A9 @ 1 GHz，**双核在线**，`2000.00 BogoMIPS`）
@@ -23,12 +24,12 @@
   - **四重光发射安全锁强制开启**：`gpio3.2` `out lo`、`GN25L95 A2h[0x6e]` bit 6（`TX_DISABLE`）、`0x92040068` bit 3（`opt_pwr_off=1`）、`0x920d8000` bit 1（`tx_force_close=1`），`allow_lab_tx=0`
   - 已暴露只读 sysfs（`summary`、`serdes`、`tx_kill`、`regs`、`stage3c_regs`、`ploam_fifo_raw`、`ploam_log`）
   - 已注册干净重写的 **`"xpon"` Generic Netlink v1** 接口（`GET_LINE`、`SET_LINE`、`GET_STATUS`）、**`pon0` / `omci0@pon0` 骨架网口**（carrier 强制关闭）与 `/sys/class/net/pon0/xpon/*`（对齐 `pbs05/openwrt-pon-userspace`），并接入 `gn25l95-ddm` 的 SFF-8472 DDM 遥测
-- **LuCI GPON 页面**：
-  - **`状态 → GPON 状态`**（`status/zxpon.js`）：3 秒自动刷新，展示四重光安全锁、`GN25L95` DDM、SerDes/MAC 计数、`pon0`/`omci0`、Stage 3C 寄存器与下行 PLOAM 日志
-  - **`网络 → GPON 配置`**（`network/zxpon.js` + `/etc/config/pon`）：兼容 `pbs05/ponwrt` 配置格式，已精简为 **「基础设置」**（`SN`、`宽带业务 VLAN ID`、`IPTV VLAN ID`、`LOID`、`LOID 密码`）与 **「高级选项（一般不用改）」** 双标签页；保存配置**不会**解锁激光发射
+- **LuCI 主题与统一 GPON 页面**：
+  - 默认主题为 **`luci-theme-design` v7.2**（来自 `fxfall/ZWRT`，Apache-2.0，保留 `bootstrap` 作备选），支持跟随系统 / 强制亮色 / 强制暗色切换及移动端底部导航栏；
+  - 原 `状态 → GPON 状态` 与 `网络 → GPON 配置` 已合并为 **`网络 → PON 光口接入`**，包含三个标签页：**「链路与光功率」**（Hero 状态头、4 格磁贴、四重发射锁、SFF-8472 DDM、协议计数与 `pon0`/`omci0` 接口表）、**「自定义参数」**（`链路与硬件` / `OLT 认证` / `ONU 标识` / `安全与通道` 四子标签页，保存不会解锁激光发射）与 **「诊断与备份」**（下行 PLOAM 环形缓冲筛选与深色终端、Stage 3C 寄存器与原始 `regs` 快照）
 - **以太网（已与外壳 1:1 对齐）**：
   - 4× 内置千兆 PHY（`MDIO 0x0a..0x0d`），DTS 与 `01_leds` 已按硬件实测反转映射：**外壳 `LAN1`–`LAN4` = 系统 `lan1`–`lan4`**（`lan1` 对应 `phy13`，`lan4` 对应 `phy10`）
-  - `02_network` 启动时从 `/tagparam/paramtag` 动态派生固定 MAC：`br-lan` 用 `base`，预留 `base+1`/`base+2` 给 2.4G/5G 无线，`lan1`–`lan4` 分别为 `base+3`～`base+6`，互不冲突
+  - `02_network` 启动时从 `/tagparam/paramtag` 动态派生固定 MAC 并校验合法性（过滤 `"V2.2.0"` 等 ASCII 误读），`99-f673av9a-defaults` 在 `config_generate` 之后为 `br-lan` 保留 `base`、为 `lan1`–`lan4` 恢复独立 MAC `base+3`～`base+6`（`base+1`/`base+2` 预留给 2.4G/5G 无线），互不冲突
 - **Wi-Fi（已修复 L2C 死锁与 2.4G 随机 MAC）**：
   - `radio0`（`0001:01:00.0`）：MediaTek **`MT7603EN`**（`14c3:7603`，2.4 GHz `HT20`，`/wlan/caldata` `512 B`）
   - `radio1`（`0000:01:00.0`）：MediaTek **`MT7663EN` / `MT7613`**（`14c3:7663`，5 GHz `VHT80`，`/wlan/caldata5g` `1536 B`）
