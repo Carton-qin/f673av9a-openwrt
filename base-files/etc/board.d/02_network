@@ -7,6 +7,39 @@
 . /lib/functions/system.sh
 . /lib/functions/uci-defaults.sh
 
+f673_is_valid_factory_mac() {
+	local mac="$1" b0 b ascii_cnt
+
+	case "$mac" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+	*) return 1 ;;
+	esac
+
+	case "$mac" in
+	00:00:00:00:00:00|ff:ff:ff:ff:ff:ff) return 1 ;;
+	esac
+
+	# Require globally-unique unicast MAC (multicast bit0=0, locally-admin bit1=0).
+	# This rejects ASCII version strings such as "V2.2.0" (0x56: bit1=1) on vid=53.
+	b0="${mac%%:*}"
+	[ $((0x$b0 & 3)) -eq 0 ] || return 1
+
+	# Extra guard against ASCII tags like "012345" where byte0 & 3 happens to be 0.
+	ascii_cnt=0
+	for b in $(printf '%s' "$mac" | tr ':' ' '); do
+		b=$((0x$b))
+		if { [ "$b" -ge 48 ] && [ "$b" -le 57 ]; } || \
+		   { [ "$b" -ge 65 ] && [ "$b" -le 90 ]; } || \
+		   { [ "$b" -ge 97 ] && [ "$b" -le 122 ]; } || \
+		   [ "$b" -eq 45 ] || [ "$b" -eq 46 ] || [ "$b" -eq 95 ]; then
+			ascii_cnt=$((ascii_cnt + 1))
+		fi
+	done
+	[ "$ascii_cnt" -eq 6 ] && return 1
+
+	return 0
+}
+
 f673_setup_macs() {
 	local part dir=/tmp/tagparam_mnt lan_mac
 
@@ -29,18 +62,16 @@ f673_setup_macs() {
 	umount "$dir" 2>/dev/null
 	rmdir "$dir" 2>/dev/null
 
-	case "$lan_mac" in
-	""|00:00:00:00:00:00|ff:ff:ff:ff:ff:ff)
-		;;
-	*)
+	if f673_is_valid_factory_mac "$lan_mac"; then
 		# Reserve base+1/+2 for MT7603E (2.4G) and MT7663E (5G) factory EEPROM MACs.
 		ucidef_set_interface_macaddr "lan" "$lan_mac"
 		ucidef_set_network_device_mac "lan1" "$(macaddr_add "$lan_mac" 3)"
 		ucidef_set_network_device_mac "lan2" "$(macaddr_add "$lan_mac" 4)"
 		ucidef_set_network_device_mac "lan3" "$(macaddr_add "$lan_mac" 5)"
 		ucidef_set_network_device_mac "lan4" "$(macaddr_add "$lan_mac" 6)"
-		;;
-	esac
+	elif [ -n "$lan_mac" ]; then
+		echo "f673av9a 02_network: skipping invalid paramtag MAC at offset 0x1a" > /dev/kmsg
+	fi
 }
 
 board_config_update

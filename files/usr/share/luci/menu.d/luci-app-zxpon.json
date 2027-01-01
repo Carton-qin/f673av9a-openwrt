@@ -1,26 +1,43 @@
 {
-	"admin/status/zxpon": {
-		"title": "GPON 状态",
-		"order": 8,
+	"admin/network/zxpon": {
+		"title": "PON 光口接入",
+		"order": 35,
 		"action": {
-			"type": "view",
-			"path": "status/zxpon"
+			"type": "firstchild"
 		},
 		"depends": {
 			"acl": [ "luci-app-zxpon" ]
 		}
 	},
 
-	"admin/network/zxpon": {
-		"title": "GPON 配置",
-		"order": 60,
+	"admin/network/zxpon/status": {
+		"title": "链路与光功率",
+		"order": 10,
 		"action": {
 			"type": "view",
-			"path": "network/zxpon"
+			"path": "zxpon/status"
+		}
+	},
+
+	"admin/network/zxpon/config": {
+		"title": "自定义参数",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "zxpon/config"
 		},
 		"depends": {
 			"acl": [ "luci-app-zxpon-config" ],
 			"uci": { "pon": true }
+		}
+	},
+
+	"admin/network/zxpon/diagnostics": {
+		"title": "诊断与备份",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "zxpon/diagnostics"
 		}
 	}
 }

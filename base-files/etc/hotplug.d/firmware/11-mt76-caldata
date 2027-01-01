@@ -11,6 +11,36 @@
 . /lib/functions/caldata.sh
 . /lib/functions/system.sh
 
+f673_is_valid_factory_mac() {
+	local mac="$1" b0 b ascii_cnt
+
+	case "$mac" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+	*) return 1 ;;
+	esac
+
+	case "$mac" in
+	00:00:00:00:00:00|ff:ff:ff:ff:ff:ff) return 1 ;;
+	esac
+
+	b0="${mac%%:*}"
+	[ $((0x$b0 & 3)) -eq 0 ] || return 1
+
+	ascii_cnt=0
+	for b in $(printf '%s' "$mac" | tr ':' ' '); do
+		b=$((0x$b))
+		if { [ "$b" -ge 48 ] && [ "$b" -le 57 ]; } || \
+		   { [ "$b" -ge 65 ] && [ "$b" -le 90 ]; } || \
+		   { [ "$b" -ge 97 ] && [ "$b" -le 122 ]; } || \
+		   [ "$b" -eq 45 ] || [ "$b" -eq 46 ] || [ "$b" -eq 95 ]; then
+			ascii_cnt=$((ascii_cnt + 1))
+		fi
+	done
+	[ "$ascii_cnt" -eq 6 ] && return 1
+
+	return 0
+}
+
 f673_patch_wifi_mac() {
 	local target="$1" mac_off="$2"
 	local tpart tdir=/tmp/tagparam_wifi mac hex
@@ -27,13 +57,12 @@ f673_patch_wifi_mac() {
 
 	if [ -f "$tdir/paramtag" ]; then
 		mac=$(hexdump -v -s "$mac_off" -n 6 -e '5/1 "%02x:" 1/1 "%02x"' "$tdir/paramtag" 2>/dev/null)
-		case "$mac" in
-		""|00:00:00:00:00:00|ff:ff:ff:ff:ff:ff) ;;
-		*)
+		if f673_is_valid_factory_mac "$mac"; then
 			hex=$(printf '%s' "$mac" | awk -F: '{printf "\\x%s\\x%s\\x%s\\x%s\\x%s\\x%s",$1,$2,$3,$4,$5,$6}')
 			printf "$hex" | dd of="$target" bs=1 seek=4 count=6 conv=notrunc 2>/dev/null
-			;;
-		esac
+		elif [ -n "$mac" ]; then
+			echo "caldata: skipping invalid paramtag MAC at offset $mac_off" > /dev/kmsg
+		fi
 	fi
 
 	umount "$tdir" 2>/dev/null
