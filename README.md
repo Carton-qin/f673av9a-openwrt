@@ -36,7 +36,7 @@
   - 已通过 `003` 补丁修复开热点跑流量时 L2C-310 + PCIe MMIO 并发读死锁（实测 5G `VHT80` 大流量连续稳定运行，零卡死）；已通过 `002` 补丁修复 `mt7603e_eeprom.bin`（`512 B`）跳过加载问题，固定使用原厂 2.4G/5G MAC
 - **USB**：USB 2.0/3.0 主机（`dwc3 @ 0x09100000`，`xhci-hcd`，支持 U 盘存储）
 - **LED 与按键**：12 颗低有效 `gpio-leds` + 轮询模式 `gpio-keys-polled`（`reset`、`wlan`、`wps`）
-- **管理界面与拨号**：中文 LuCI（默认 `http://192.168.100.250/`）、`dropbear` SSH、`ppp` / `ppp-mod-pppoe`、`kmod-nft-offload`
+- **管理界面与拨号**：中文 LuCI（`Design` 默认主题，默认 `http://192.168.101.1/`）、`dropbear` SSH、`ppp` / `ppp-mod-pppoe`、`kmod-nft-offload`
 
 ## 已知限制
 - **OpenWrt 下暂不支持原生 GPON 激光发射与 OMCI 上线拨号**：Stage 3A/3B（只收监控 + 协议栈骨架 + LuCI 页面）已实机验证，四重光发射安全锁默认强制关闭。架构与进展见 [docs/gpon-ponwrt-notes.md](docs/gpon-ponwrt-notes.md) 和 [docs/zx279128s-gpon-architecture.md](docs/zx279128s-gpon-architecture.md)。后续 Stage 3C+ 需要隔离的实验用 GPON OLT + `SC/UPC` `20 dB` 衰减器；如需连接运营商现网光纤，请切回原厂 **Slot 1（`kernel2`）**。
@@ -50,15 +50,13 @@
 4. `GND`（接 USB-TTL 的 `GND`）
 
 ## 默认网络与自定义 WAN / LAN 设置
-为避免直连上级路由（`192.168.100.1`）时产生 IP / DHCP 冲突，固件首次启动默认：
-- 4 个网口全部桥接在 `br-lan`，静态 IP **`192.168.100.250/24`**（网关/DNS `192.168.100.1`）
-- **关闭** LAN DHCP 服务（`dhcp.lan.ignore='1'`）
-- Wi-Fi 默认**关闭**（在 LuCI 配好 SSID 和密码后再开启）
+固件首次启动默认即为标准路由器模式：
+- **WAN 口**：外壳 `LAN1`（系统 `lan1`），默认 `DHCP` 客户端（`hostname=F673AV9a`），同步启用 `wan6`（`DHCPv6` + `odhcpd` relay-hybrid）
+- **LAN 口**：外壳 `LAN2`–`LAN4`（系统 `lan2`–`lan4`）桥接在 `br-lan`，静态 IP **`192.168.101.1/24`**，**开启** LAN DHCPv4（`100`–`249`）与 IPv6 hybrid
+- **Wi-Fi**：默认**关闭**（在 LuCI 配好 SSID 和密码后再开启）
+- **独立固定 MAC**：`br-lan` 用 `base`，`lan1`–`lan4` 分别为 `base+3`～`base+6`（`base+1`/`base+2` 预留给 2.4G/5G 无线）
 
-改为普通 **Ethernet WAN 路由器**（任意网口都可自定义）：
-1. 在 **LuCI → 网络 → 接口 → 设备** 中编辑 `br-lan`，取消勾选要设为 WAN 的网口（如外壳 `LAN1` 对应的 `lan1`）。
-2. 切回 **接口** 标签页，编辑/新建 `wan`（可选 `DHCP` 或 `PPPoE` 拨号），绑定刚移出的网口并归入 `wan` 防火墙区域；如上级支持 IPv6，可新建 `wan6`（设备选 `@wan`，协议 `DHCPv6`）。
-3. 脱离原上级网段后，可将 `lan` 改为独立网段（如 `192.168.101.1`）并重新开启 LAN DHCP。
+如需改为 PPPoE 拨号或调整网口角色，直接在 **LuCI → 网络 → 接口** 中修改 `wan` 协议或调整 `br-lan` 网桥端口即可。
 
 ## 双槽位切换与回退原厂
 ```sh

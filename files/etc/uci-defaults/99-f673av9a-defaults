@@ -1,23 +1,49 @@
 #!/bin/sh
-# Safe persistent first-boot defaults for ZTE ZXHN F673AV9a:
-#   - Keeps br-lan at 192.168.100.250/24 with DHCP disabled so plugging into
-#     the home router (192.168.100.1) never conflicts or disrupts internet.
-#   - Sets gateway/DNS to 192.168.100.1 for convenient package updates if desired.
-#   - Disables automatic wireless AP startup until user configures SSID/key in LuCI.
-#   - Enables LuCI (uhttpd) on HTTP port 80 and Dropbear SSH on port 22.
+# Persistent first-boot defaults for ZTE ZXHN F673AV9a:
+#   - WAN: chassis LAN1 (lan1) as DHCP client (+ wan6 DHCPv6 relay-hybrid)
+#   - LAN: br-lan (lan2 lan3 lan4) at 192.168.101.1/24 with DHCPv4 server enabled
+#   - Keeps wireless AP disabled until user configures SSID/key in LuCI
+#   - Enables Chinese LuCI with Design theme (Bootstrap kept as fallback)
 
 uci -q batch <<'EOF'
 set network.lan.proto='static'
-set network.lan.ipaddr='192.168.100.250'
+set network.lan.ipaddr='192.168.101.1'
 set network.lan.netmask='255.255.255.0'
-set network.lan.gateway='192.168.100.1'
+del network.lan.gateway
 del network.lan.dns
-add_list network.lan.dns='192.168.100.1'
+
+set network.wan=interface
+set network.wan.device='lan1'
+set network.wan.proto='dhcp'
+set network.wan.hostname='F673AV9a'
+
+set network.wan6=interface
+set network.wan6.device='@wan'
+set network.wan6.proto='dhcpv6'
+set network.wan6.reqaddress='try'
+set network.wan6.reqprefix='auto'
 commit network
 
-set dhcp.lan.ignore='1'
-set dhcp.lan.dhcpv6='disabled'
-set dhcp.lan.ra='disabled'
+set dhcp.lan.ignore='0'
+set dhcp.lan.dhcpv4='server'
+set dhcp.lan.start='100'
+set dhcp.lan.limit='150'
+set dhcp.lan.leasetime='12h'
+set dhcp.lan.ra='hybrid'
+set dhcp.lan.dhcpv6='hybrid'
+set dhcp.lan.ndp='hybrid'
+set dhcp.lan.ra_slaac='1'
+del dhcp.lan.ra_flags
+add_list dhcp.lan.ra_flags='managed-config'
+add_list dhcp.lan.ra_flags='other-config'
+
+set dhcp.wan6=dhcp
+set dhcp.wan6.interface='wan6'
+set dhcp.wan6.ignore='1'
+set dhcp.wan6.master='1'
+set dhcp.wan6.ra='relay'
+set dhcp.wan6.dhcpv6='relay'
+set dhcp.wan6.ndp='relay'
 commit dhcp
 
 set system.@system[0].hostname='F673AV9a'
@@ -32,8 +58,9 @@ commit luci
 EOF
 
 # OpenWrt's /bin/config_generate copies network.lan.macaddr onto every bridge
-# port, overriding network_device.lan1..lan4 from /etc/board.json. Restore
-# distinct per-port MACs (and keep br-lan on base MAC) after config generation.
+# port, overriding network_device.lan2..lan4 from /etc/board.json, and may omit
+# a device section for standalone WAN port lan1. Restore distinct per-port MACs
+# (and keep br-lan on base MAC) after config generation.
 if [ -r /etc/board.json ] && command -v jsonfilter >/dev/null 2>&1; then
 	br_mac=$(jsonfilter -i /etc/board.json -e '@.network.lan.macaddr' 2>/dev/null)
 	[ -n "$br_mac" ] && {
@@ -44,9 +71,18 @@ if [ -r /etc/board.json ] && command -v jsonfilter >/dev/null 2>&1; then
 	for p in lan1 lan2 lan3 lan4; do
 		pmac=$(jsonfilter -i /etc/board.json -e "@.network_device.${p}.macaddr" 2>/dev/null)
 		[ -n "$pmac" ] || continue
+		matched=0
 		for s in $(uci show network | sed -n "s/^\(network\.@device\[[0-9]*\]\)\.name='${p}'$/\1/p"); do
 			uci set "${s}.macaddr=${pmac}"
+			matched=1
 		done
+		if [ "$matched" -eq 0 ]; then
+			uci -q batch <<-EOF
+				add network device
+				set network.@device[-1].name='${p}'
+				set network.@device[-1].macaddr='${pmac}'
+			EOF
+		fi
 	done
 	uci commit network
 fi

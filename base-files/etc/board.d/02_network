@@ -1,7 +1,7 @@
 #!/bin/sh
 # ZTE ZXHN F673AV9a network defaults + dynamic factory MAC loader from /tagparam/paramtag
-# Keeps all 4 GbE ports bridged on br-lan initially so connecting to an upstream router
-# (192.168.100.1) never conflicts; switch any port to WAN PPPoE via LuCI or UCI.
+# Configures chassis LAN1 (lan1) as DHCP WAN and LAN2-LAN4 (lan2..lan4) bridged
+# on br-lan (192.168.101.1/24 set by 99-f673av9a-defaults).
 
 . /lib/functions.sh
 . /lib/functions/system.sh
@@ -78,7 +78,7 @@ board_config_update
 
 case "$(board_name)" in
 zte,zxhn-f673av9a)
-	ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+	ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "lan1"
 	f673_setup_macs
 	;;
 *)
