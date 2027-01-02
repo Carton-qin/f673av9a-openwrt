@@ -6,10 +6,10 @@
 
 ## 最新 Release
 
-- **版本**：[`v2027.01.01-passwall-v3-design`](https://github.com/Carton-qin/f673av9a-openwrt/releases/tag/v2027.01.01-passwall-v3-design)
-- **文件**：`f673av9a-openwrt-passwall-v3-design-factory.bin`
-- **大小**：`24,117,248 B`（`0x1700000` / `23.00 MiB`）
-- **SHA-256**：`c9499a474e9b2278050ee61ee03e44d16ac1a9894f77039c12ccbef0d09215f1`
+- **版本**：[`v2027.01.03-stage3e-gpon`](https://github.com/Carton-qin/f673av9a-openwrt/releases/tag/v2027.01.03-stage3e-gpon)
+- **文件**：`f673av9a-openwrt-stage3e-gpon-factory.bin`
+- **大小**：`24,248,320 B`（`0x1720000` / `23.12 MiB`）
+- **SHA-256**：`8e897929116f5d25b2ccee5c42bc1fcaeeb672ae0a747acf9c5ba43a84785c2f`
 - **包含特性与修复**：
   - 默认主题 **`luci-theme-design` v7.2**（Apache-2.0，来自 `fxfall/ZWRT`，保留 `bootstrap` 作备选），支持跟随系统 / 强制亮色 / 强制暗色切换及移动端底部导航栏；
   - 统一 **`网络 → PON 光口接入`** 界面（对齐 ZWRT 三标签页布局：`链路与光功率` / `自定义参数` / `诊断与备份`）；
@@ -139,7 +139,7 @@ reboot
 ## 已知限制与常见问题
 
 - **GPON 现网兼容与直连安全提示**：OpenWrt 原生 GPON 已在带 **`20 dB` `SC/UPC` 固定衰减器** 的实验 mini-OLT（`G7615V2`）上完整跑通 `O5`、`OMCI_SYNCED`、实时 DDM 上报与 `pon0` 上网；**尚未在运营商现网 OLT（如 LOID/VLAN/PPPoE/多业务模板）上验证**，若需复杂现网认证或兜底，请切回 **Slot 1（`kernel2`）**。直连实验 OLT 时务必始终保留 `20 dB` 衰减器，切勿摘除直连。
-- **`zx-omcid` 为精简实现**：当前已覆盖 `G7615V2` 所需的 G.988 基础 OMCI 流程与 `ANI-G`（`0x0107`）光功率上报，暂不包含完整的 `VLAN`/多播/VEIP/TR-069 MIB 模板；且上述原生 GPON 新代码尚未重新发布为预编译 Release（`v3-design` Release 仍为只收骨架版），需从 `main` 自行编译或按需替换驱动/守护进程。
+- **`zx-omcid` 为精简实现**：当前已覆盖 `G7615V2` 所需的 G.988 基础 OMCI 流程与 `ANI-G`（`0x0107`）光功率上报，暂不包含完整的 `VLAN`/多播/VEIP/TR-069/LOID MIB 模板。
 - **启动时报大量 `jffs2` CRC 错误**：常见于 U-Boot 刷写长度填成 `0x2000000`（超出镜像实际大小），请擦除 `0x1a00000` 长度 `0x2000000` 后重新按 **`0x1700000`** 写入。
 - **U-Boot 报 `not cmcc_k419!` 或 `FDT and ATAGS support not compiled in`**：常见于旧版 `U-Boot 2013.04` 或直接用 Legacy `uImage` 引导；请先确认 `U-Boot 2021.01` 并刷入 Release 中的 `*-factory.bin`。
 - **`vid=53` 等其他批次网口 MAC 异常（如 `"V2.2.0"`）**：新版 `02_network` 与 `11-mt76-caldata` 已增加 `f673_is_valid_factory_mac()` 自动跳过非法 ASCII 串。
