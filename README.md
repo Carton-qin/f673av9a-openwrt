@@ -123,10 +123,12 @@ reboot
   - `radio0`（2.4 GHz `HT20`）：MediaTek **`MT7603EN`**（`14c3:7603`，`/wlan/caldata` `512 B`）
   - `radio1`（5 GHz `VHT80`）：MediaTek **`MT7663EN` / `MT7613`**（`14c3:7663`，`/wlan/caldata5g` `1536 B`）
 - **I2C0 与光模块监控（Stage 3A）**：`i2c-zx279128s`（`i2c@9a102000`）+ 只读 `gn25l95-ddm`（`0-0050`，`hwmon0`），开机通过 `/etc/init.d/gn25l95-cal` 只读加载本机 `/tagparam/bob_GN25L95_gpon.bin`（仓库不含任何私有校准文件）
-- **GPON MAC/SerDes 只收与协议栈骨架（Stage 3B / 3C）**：
-  - `zx279128s-gpon-rx`（`GIC_SPI 34` / 50 ms 轮询回退），暴露只读 sysfs（`summary`、`serdes`、`tx_kill`、`regs`、`stage3c_regs`、`ploam_fifo_raw`、`ploam_log`）；
-  - 已注册 `"xpon"` Generic Netlink v1、`pon0` / `omci0@pon0` 骨架网口（carrier 强制关闭）与 `/sys/class/net/pon0/xpon/*`（对齐 `pbs05/ponwrt`）；
-  - **四重光发射安全锁默认强制开启**：`gpio3.2` (`op-txpower-off`) `out lo`、`GN25L95 A2h[0x6e]` bit 6 (`TX_DISABLE=1`)、`0x92040068` bit 3 (`opt_pwr_off=1`)、`0x920d8000` bit 1 (`tx_force_close=1`)，`allow_lab_tx=0`。
+- **原生 GPON 收发、OMCI 与数据面（Stage 3B–3E，已在实验 mini-OLT `G7615V2` 实机跑通）**：
+  - `zx279128s-gpon-rx`（`GIC_SPI 34` / 50 ms 轮询回退）+ `zx279128s-main.c` 补丁 [`002-zx279128s-eth-npp-ram-init.patch`](patches/sanechips-files/002-zx279128s-eth-npp-ram-init.patch)（触发 NPP RAM init 脉冲 `0x1c0008`/`0x1c000c`，打通 `UOPC` 上行出队）；
+  - 实现受控的 `O2 → O3 → O4 → O5` PLOAM 状态机、BWmap/T-CONT、`omci_gem=0`（`omcc_valid`）及下行数据 GEM Port-ID 过滤，`pon0` / `omci0@pon0` 已可双向收发；
+  - 新增轻量化常驻守护进程 [`tools/zx-omcid/zx-omcid.c`](tools/zx-omcid/zx-omcid.c)（支持 G.988 基础 OMCI、`ANI-G` ME `0x0107` 实时上报 GN25L95 RX/TX 光功率）与自启脚本 [`files/etc/init.d/zx-gpon`](files/etc/init.d/zx-gpon)（开机从只读 `mtd2` `paramtag` 读取本机 SN，不打印、不落盘）；
+  - 已对接 `ZTE ZXHN G7615V2`（ZWRT）达到 `OMCI_SYNCED`、双向 `ping` 0% 丢包（约 `0.9 ms`），并可将 `pon0` 作为 `WAN` 通过 DHCP 上网；
+  - 驱动默认仍保留四重光发射安全锁（`gpio3.2` `out lo`、`TX_DISABLE=1`、`opt_pwr_off=1`、`tx_force_close=1`、`allow_lab_tx=0`），仅在检测到光信号且无 LOS/LOF 时由 `zx-gpon` 按突发模式解锁。
 - **LuCI 界面**：
   - 默认主题 `luci-theme-design` v7.2（亮/暗色 + 移动端底栏 + `系统 → Design 主题设置`）；
   - **`网络 → PON 光口接入`**：三标签页整合——**`链路与光功率`**（Hero 状态头、四重锁、SFF-8472 DDM、SerDes/协议计数与 `pon0`/`omci0` 接口表）、**`自定义参数`**（`链路与硬件` / `OLT 认证` / `ONU 标识` / `安全与通道`，保存不会解锁激光发射）与 **`诊断与备份`**（下行 PLOAM 环形缓冲筛选、Stage 3C 寄存器与原始 `regs` 快照）。
@@ -136,7 +138,8 @@ reboot
 
 ## 已知限制与常见问题
 
-- **暂不支持 OpenWrt 下原生 GPON 发射与现网拨号**：Stage 3A/3B 为只收监测与协议栈骨架，四重光发射安全锁默认强制关闭。架构分析见 [docs/gpon-ponwrt-notes.md](docs/gpon-ponwrt-notes.md) 与 [docs/zx279128s-gpon-architecture.md](docs/zx279128s-gpon-architecture.md)。后续 Stage 3C+ 调试必须接入带 **`20 dB` `SC/UPC` 衰减器** 的隔离实验 OLT；接入运营商现网光纤请切回 **Slot 1（`kernel2`）**。
+- **GPON 现网兼容与直连安全提示**：OpenWrt 原生 GPON 已在带 **`20 dB` `SC/UPC` 固定衰减器** 的实验 mini-OLT（`G7615V2`）上完整跑通 `O5`、`OMCI_SYNCED`、实时 DDM 上报与 `pon0` 上网；**尚未在运营商现网 OLT（如 LOID/VLAN/PPPoE/多业务模板）上验证**，若需复杂现网认证或兜底，请切回 **Slot 1（`kernel2`）**。直连实验 OLT 时务必始终保留 `20 dB` 衰减器，切勿摘除直连。
+- **`zx-omcid` 为精简实现**：当前已覆盖 `G7615V2` 所需的 G.988 基础 OMCI 流程与 `ANI-G`（`0x0107`）光功率上报，暂不包含完整的 `VLAN`/多播/VEIP/TR-069 MIB 模板；且上述原生 GPON 新代码尚未重新发布为预编译 Release（`v3-design` Release 仍为只收骨架版），需从 `main` 自行编译或按需替换驱动/守护进程。
 - **启动时报大量 `jffs2` CRC 错误**：常见于 U-Boot 刷写长度填成 `0x2000000`（超出镜像实际大小），请擦除 `0x1a00000` 长度 `0x2000000` 后重新按 **`0x1700000`** 写入。
 - **U-Boot 报 `not cmcc_k419!` 或 `FDT and ATAGS support not compiled in`**：常见于旧版 `U-Boot 2013.04` 或直接用 Legacy `uImage` 引导；请先确认 `U-Boot 2021.01` 并刷入 Release 中的 `*-factory.bin`。
 - **`vid=53` 等其他批次网口 MAC 异常（如 `"V2.2.0"`）**：新版 `02_network` 与 `11-mt76-caldata` 已增加 `f673_is_valid_factory_mac()` 自动跳过非法 ASCII 串。
