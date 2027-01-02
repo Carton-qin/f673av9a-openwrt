@@ -101,8 +101,14 @@ static ssize_t data_path_store(struct kobject *kobj, struct kobj_attribute *attr
 	int ret;
 
 	if (sysfs_streq(buf, "clear")) {
+		if (g->data_gem_id) {
+			writel(0u, g->mac + ZX_GPON_PORT_ID_VALID(g->data_gem_id));
+			g->data_gem_id = 0;
+		}
 		g->data_path_configured = false;
 		g->service_ready = false;
+		if (g->pon_dev)
+			netif_carrier_off(g->pon_dev);
 		return count;
 	}
 
@@ -110,11 +116,34 @@ static ssize_t data_path_store(struct kobject *kobj, struct kobj_attribute *attr
 	if (ret)
 		return ret;
 
-	/* Hardware Alloc-ID/GEM programming awaits Stage 3C/3D O5 session */
 	if (!g->allow_lab_tx)
 		return -EAGAIN;
 
-	return -EAGAIN;
+	{
+		unsigned int alloc_id = 0, gem_id = 0, vlan_id = 0, pbit = 0, mcast = 0;
+		char *copy = kstrndup(buf, len, GFP_KERNEL);
+		if (copy) {
+			char *cur = copy, *tok;
+			while ((tok = strsep(&cur, " \t\r\n")) != NULL) {
+				if (!*tok)
+					continue;
+				if (sscanf(tok, "%u:%u:%u:%x:%u", &alloc_id, &gem_id, &vlan_id, &pbit, &mcast) >= 4 &&
+				    gem_id < 4096) {
+					writel(1u, g->mac + ZX_GPON_PORT_ID_VALID(gem_id));
+					if (!mcast && (!g->omcc_valid || gem_id != g->omcc_port_id))
+						g->data_gem_id = gem_id;
+					dev_info(g->dev, "Stage3E: GEM Port-ID=%u enabled (valid=%08x)\n",
+						 gem_id, readl(g->mac + ZX_GPON_PORT_ID_VALID(gem_id)));
+				}
+			}
+			kfree(copy);
+		}
+	}
+
+	g->data_path_configured = true;
+	if (g->pon_dev && g->service_ready && g->data_alloc_id)
+		netif_carrier_on(g->pon_dev);
+	return count;
 }
 static struct kobj_attribute zx_attr_data_path =
 	__ATTR(data_path, 0644, data_path_show, data_path_store);
@@ -140,6 +169,12 @@ static ssize_t service_ready_store(struct kobject *kobj, struct kobj_attribute *
 		return -EAGAIN;
 
 	g->service_ready = val;
+	if (g->pon_dev) {
+		if (val && g->allow_lab_tx && g->data_alloc_id)
+			netif_carrier_on(g->pon_dev);
+		else
+			netif_carrier_off(g->pon_dev);
+	}
 	return count;
 }
 static struct kobj_attribute zx_attr_service_ready =
@@ -195,6 +230,75 @@ static const struct attribute_group zx_pon_xpon_group = {
 	.attrs = zx_pon_xpon_attrs,
 };
 
+/* Global instance for in-kernel zx279128s-eth OMCI/PON RX callbacks */
+static struct zx_gpon_rx *zx_net_gpon;
+
+static void zx_omci_rx_handler(const u8 *data, u16 len, u16 gem_port)
+{
+	struct zx_gpon_rx *g = READ_ONCE(zx_net_gpon);
+	struct net_device *dev;
+	struct sk_buff *skb;
+
+	if (!g)
+		return;
+	dev = READ_ONCE(g->omci_dev);
+	if (!dev || !(dev->flags & IFF_UP) || !len || len > ZX_OMCI_MAX_PDU_LEN)
+		return;
+
+	skb = netdev_alloc_skb(dev, len);
+	if (!skb) {
+		dev->stats.rx_dropped++;
+		return;
+	}
+	skb_put_data(skb, data, len);
+	skb_reset_mac_header(skb);
+	skb_reset_network_header(skb);
+	skb->protocol = htons(ETH_P_802_2);
+	skb->pkt_type = PACKET_HOST;
+	dev->stats.rx_packets++;
+	dev->stats.rx_bytes += len;
+	netif_rx(skb);
+}
+
+static void zx_pon_rx_handler(const u8 *data, u16 len, u16 gem_port)
+{
+	struct zx_gpon_rx *g = READ_ONCE(zx_net_gpon);
+	struct net_device *dev;
+	struct sk_buff *skb;
+
+	if (!g)
+		return;
+	dev = READ_ONCE(g->pon_dev);
+	if (!dev || !(dev->flags & IFF_UP) || len < ETH_HLEN || len > 1980)
+		return;
+
+	skb = netdev_alloc_skb(dev, len);
+	if (!skb) {
+		dev->stats.rx_dropped++;
+		return;
+	}
+	skb_put_data(skb, data, len);
+	skb->protocol = eth_type_trans(skb, dev);
+	dev->stats.rx_packets++;
+	dev->stats.rx_bytes += len;
+	netif_rx(skb);
+}
+
+void zx_gpon_net_set_omci_carrier(struct zx_gpon_rx *g, bool on)
+{
+	if (!g || !g->omci_dev)
+		return;
+	if (on) {
+		netif_carrier_on(g->omci_dev);
+	} else {
+		netif_carrier_off(g->omci_dev);
+		g->service_ready = false;
+		g->data_path_configured = false;
+		if (g->pon_dev)
+			netif_carrier_off(g->pon_dev);
+	}
+}
+
 static int zx_pon_open(struct net_device *dev)
 {
 	struct zx_pon_priv *priv = netdev_priv(dev);
@@ -216,8 +320,21 @@ static int zx_pon_stop(struct net_device *dev)
 
 static netdev_tx_t zx_pon_xmit(struct sk_buff *skb, struct net_device *dev)
 {
-	/* Stage 3D connects pon0 to zx279128s-eth bp 0 / T-CONT queues */
-	dev->stats.tx_dropped++;
+	struct zx_pon_priv *priv = netdev_priv(dev);
+	struct zx_gpon_rx *g = priv->g;
+
+	if (!g->allow_lab_tx || !g->data_alloc_id) {
+		dev->stats.tx_dropped++;
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
+	if (skb_linearize(skb) ||
+	    zx_eth_pon_xmit(skb->data, skb->len, g->data_alloc_id, 1, 0)) {
+		dev->stats.tx_dropped++;
+	} else {
+		dev->stats.tx_packets++;
+		dev->stats.tx_bytes += skb->len;
+	}
 	dev_kfree_skb_any(skb);
 	return NETDEV_TX_OK;
 }
@@ -237,8 +354,13 @@ static int zx_omci_iflink(const struct net_device *dev)
 
 static int zx_omci_open(struct net_device *dev)
 {
+	struct zx_omci_priv *priv = netdev_priv(dev);
+
 	netif_start_queue(dev);
-	netif_carrier_off(dev); /* Carrier turns on only at O5 + OMCC active */
+	if (priv->g->allow_lab_tx && priv->g->omcc_valid)
+		netif_carrier_on(dev);
+	else
+		netif_carrier_off(dev);
 	return 0;
 }
 
@@ -277,9 +399,24 @@ static int zx_omci_validate_pdu(struct sk_buff *skb)
 
 static netdev_tx_t zx_omci_xmit(struct sk_buff *skb, struct net_device *dev)
 {
-	/* Validate framing even in offline skeleton mode, then drop cleanly */
-	zx_omci_validate_pdu(skb);
-	dev->stats.tx_dropped++;
+	struct zx_omci_priv *priv = netdev_priv(dev);
+	struct zx_gpon_rx *g = priv->g;
+	int ret;
+
+	ret = zx_omci_validate_pdu(skb);
+	if (ret || !g->allow_lab_tx || !g->omcc_valid || skb_linearize(skb)) {
+		dev->stats.tx_dropped++;
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
+
+	ret = zx_eth_omci_xmit(skb->data, skb->len, g->omcc_port_id);
+	if (ret) {
+		dev->stats.tx_dropped++;
+	} else {
+		dev->stats.tx_packets++;
+		dev->stats.tx_bytes += skb->len;
+	}
 	dev_kfree_skb_any(skb);
 	return NETDEV_TX_OK;
 }
@@ -360,7 +497,15 @@ int zx_gpon_net_init(struct zx_gpon_rx *g)
 		return ret;
 	}
 
-	dev_info(g->dev, "registered %s (ifindex=%d) and %s (iflink=%d) skeleton (carrier OFF)\n",
+	WRITE_ONCE(zx_net_gpon, g);
+	ret = zx_eth_register_omci_rx(zx_omci_rx_handler);
+	if (ret)
+		dev_warn(g->dev, "zx_eth_register_omci_rx failed (%d)\n", ret);
+	ret = zx_eth_register_pon_rx(zx_pon_rx_handler);
+	if (ret)
+		dev_warn(g->dev, "zx_eth_register_pon_rx failed (%d)\n", ret);
+
+	dev_info(g->dev, "registered %s (ifindex=%d) and %s (iflink=%d) Stage3E DMA wired (carrier OFF)\n",
 		 pon_dev->name, pon_dev->ifindex, omci_dev->name, pon_dev->ifindex);
 	return 0;
 
@@ -373,6 +518,10 @@ err_unreg_pon:
 
 void zx_gpon_net_exit(struct zx_gpon_rx *g)
 {
+	zx_eth_unregister_omci_rx();
+	zx_eth_unregister_pon_rx();
+	WRITE_ONCE(zx_net_gpon, NULL);
+
 	if (g->pon_dev)
 		sysfs_remove_group(&g->pon_dev->dev.kobj, &zx_pon_xpon_group);
 

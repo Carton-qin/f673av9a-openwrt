@@ -24,7 +24,7 @@
 #define GN25L95_A2_TX_BIAS	0x64 /* u16 BE, 2 uA */
 #define GN25L95_A2_TX_PWR	0x66 /* u16 BE, 0.1 uW */
 #define GN25L95_A2_RX_PWR	0x68 /* u16 BE, 0.1 uW */
-#define GN25L95_A2_STATUS_CTRL	0x6e /* bit 1 = RX LOS */
+#define GN25L95_A2_STATUS_CTRL	0x6e /* bit 1 = RX SD (1 = optical signal present), bit 6 = TX_DISABLE */
 #define GN25L95_A2_TABLE_SEL	0x7f
 #define GN25L95_A2_T2_MODE	0xa0 /* 0x00 = config, 0x6a = active DDM */
 #define GN25L95_A2_T2_READY	0xc0 /* bit 0 = ready */
@@ -174,9 +174,26 @@ static ssize_t los_show(struct device *dev, struct device_attribute *attr, char 
 	mutex_unlock(&data->lock);
 	if (ret)
 		return ret;
-	return sysfs_emit(buf, "%u\n", !!(st & BIT(1)));
+	/* GN25L95 A2h[0x6e] bit 1 is SD (Signal Detect): 1=light present, so LOS = !SD */
+	return sysfs_emit(buf, "%u\n", !(st & BIT(1)));
 }
 static DEVICE_ATTR_RO(los);
+
+static ssize_t sd_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct gn25l95_data *data = dev_get_drvdata(dev);
+	u8 st;
+	int ret;
+
+	mutex_lock(&data->lock);
+	ret = gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2,
+				 GN25L95_A2_STATUS_CTRL, &st, 1);
+	mutex_unlock(&data->lock);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%u\n", !!(st & BIT(1)));
+}
+static DEVICE_ATTR_RO(sd);
 
 static ssize_t tx_laser_policy_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
@@ -412,13 +429,13 @@ static ssize_t ddm_summary_show(struct device *dev, struct device_attribute *att
 	st = raw[14];
 
 	return sysfs_emit(buf,
-			  "chip_id=0x%02x ready=0x%02x temp_mC=%ld vcc_mV=%u bias_uA=%u tx_100nW=%u rx_100nW=%u los=%u status=0x%02x\n",
+			  "chip_id=0x%02x ready=0x%02x temp_mC=%ld vcc_mV=%u bias_uA=%u tx_100nW=%u rx_100nW=%u sd=%u los=%u status=0x%02x\n",
 			  data->chip_id, data->ready_flag,
 			  ((long)temp_raw * 1000) / 256,
 			  vcc_raw / 10,
 			  (unsigned int)bias_raw * 2,
 			  tx_raw, rx_raw,
-			  !!(st & BIT(1)), st);
+			  !!(st & BIT(1)), !(st & BIT(1)), st);
 }
 static DEVICE_ATTR_RO(ddm_summary);
 
@@ -451,13 +468,48 @@ static ssize_t a0_raw_read(struct file *filp, struct kobject *kobj,
 }
 static BIN_ATTR_RO(a0_raw, 256);
 
+static ssize_t a2_status_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct gn25l95_data *data = dev_get_drvdata(dev);
+	u8 lo[18] = { 0 }, orig = 0, t2_a0 = 0, t2_c0[8] = { 0 }, t2_d0[4] = { 0 };
+	u8 t2_sel[2] = { 0 };
+	int ret;
+
+	mutex_lock(&data->lock);
+	ret = gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2,
+				 0x6e, lo, sizeof(lo));
+	if (!ret &&
+	    !gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2,
+				 GN25L95_A2_TABLE_SEL, &orig, 1) &&
+	    !gn25l95_write_byte(data->client_a0->adapter, GN25L95_ADDR_A2,
+				GN25L95_A2_TABLE_SEL, 0x02)) {
+		msleep(5);
+		gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2, 0xa0, &t2_a0, 1);
+		gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2, 0xc0, t2_c0, sizeof(t2_c0));
+		gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2, 0xd0, t2_d0, sizeof(t2_d0));
+		gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2, 0xbf, t2_sel, 2);
+		gn25l95_write_byte(data->client_a0->adapter, GN25L95_ADDR_A2,
+				   GN25L95_A2_TABLE_SEL, orig);
+	}
+	mutex_unlock(&data->lock);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf,
+			  "a2_6e_7f=%*phN\nt2_a0=0x%02x t2_bf_c0=%*phN t2_c0_c7=%*phN t2_d0_d3=%*phN\n",
+			  18, lo, t2_a0, 2, t2_sel, 8, t2_c0, 4, t2_d0);
+}
+static DEVICE_ATTR_RO(a2_status);
+
 static struct attribute *gn25l95_attrs[] = {
 	&dev_attr_chip_id.attr,
 	&dev_attr_ready_flag.attr,
 	&dev_attr_los.attr,
+	&dev_attr_sd.attr,
 	&dev_attr_tx_laser_policy.attr,
 	&dev_attr_cal_loaded.attr,
 	&dev_attr_ddm_summary.attr,
+	&dev_attr_a2_status.attr,
 	NULL,
 };
 
@@ -576,6 +628,70 @@ int gn25l95_read_sff8472(s32 *temp_8472, u32 *vcc_8472, u32 *tx_bias_8472,
 	return ret;
 }
 EXPORT_SYMBOL_GPL(gn25l95_read_sff8472);
+
+/*
+ * Strictly gated Stage 3D lab TX control for GN25L95 soft TX_DISABLE (A2h[0x6e] bit 6).
+ * enable=false always succeeds and re-asserts TX_DISABLE=1.
+ * enable=true refuses unless calibration is active (ready=0xde) AND real optical
+ * RX signal is present (SD=1 and rx_100nW >= 10, i.e. >= -30 dBm).
+ */
+int gn25l95_set_lab_tx(bool enable);
+int gn25l95_set_lab_tx(bool enable)
+{
+	struct gn25l95_data *data;
+	u8 raw[16], ctrl, next;
+	u16 rx_raw;
+	int ret;
+
+	mutex_lock(&g_gn25l95_ref_lock);
+	data = g_gn25l95_dev;
+	if (!data) {
+		mutex_unlock(&g_gn25l95_ref_lock);
+		return -ENODEV;
+	}
+
+	mutex_lock(&data->lock);
+	if (!enable) {
+		ret = gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2,
+					 GN25L95_A2_STATUS_CTRL, &ctrl, 1);
+		if (!ret)
+			ret = gn25l95_write_byte(data->client_a0->adapter, GN25L95_ADDR_A2,
+						 GN25L95_A2_STATUS_CTRL,
+						 ctrl | GN25L95_TX_DISABLE_BIT);
+		mutex_unlock(&data->lock);
+		mutex_unlock(&g_gn25l95_ref_lock);
+		return ret;
+	}
+
+	if (data->ready_flag != 0xde) {
+		mutex_unlock(&data->lock);
+		mutex_unlock(&g_gn25l95_ref_lock);
+		return -EPERM;
+	}
+
+	ret = gn25l95_read_bytes(data->client_a0->adapter, GN25L95_ADDR_A2,
+				 GN25L95_A2_TEMP, raw, sizeof(raw));
+	if (ret) {
+		mutex_unlock(&data->lock);
+		mutex_unlock(&g_gn25l95_ref_lock);
+		return ret;
+	}
+	rx_raw = ((u16)raw[8] << 8) | raw[9];
+	ctrl = raw[14];
+	if (!(ctrl & BIT(1)) || rx_raw < 10) {
+		mutex_unlock(&data->lock);
+		mutex_unlock(&g_gn25l95_ref_lock);
+		return -EPERM;
+	}
+
+	next = ctrl & ~GN25L95_TX_DISABLE_BIT;
+	ret = gn25l95_write_byte(data->client_a0->adapter, GN25L95_ADDR_A2,
+				 GN25L95_A2_STATUS_CTRL, next);
+	mutex_unlock(&data->lock);
+	mutex_unlock(&g_gn25l95_ref_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(gn25l95_set_lab_tx);
 
 static const struct of_device_id gn25l95_of_match[] = {
 	{ .compatible = "semtech,gn25l95-ddm" },
