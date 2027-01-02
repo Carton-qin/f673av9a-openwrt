@@ -1,0 +1,17 @@
+--- a/drivers/net/ethernet/zte/zx279128s-main.c
++++ b/drivers/net/ethernet/zte/zx279128s-main.c
+@@ -529,6 +529,14 @@ static int zx_hw_init(struct zx_eth_adapter *adapter)
+ 
+ 	dma_wmb();
+ 
++	/* 5a. NPP RAM init strobe from stock tm_pon_npp_init() (incl. opc_ram_init [9:8]).
++	 * Without this pulse, UOPC accepts frames from USCH (uopc_rx++) and answers every
++	 * GPON grant with IDLE (uopc_tx=0).
++	 */
++	writel(0x00ffffff, base + 0x1c0008);
++	writel(0x000fffff, base + 0x1c000c);
++	msleep(1);
++
+ 	/* 5b. SDET defaults from tm_pon_npp_sdet_initial(): OMCI -> UP rxq7 */
+ 	writel((readl(base + 0x1c4000) & ~0x3fff3fffU) | (2048U << 16) | 12U,
+ 	       base + 0x1c4000);
