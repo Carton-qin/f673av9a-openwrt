@@ -14,10 +14,11 @@
  *   Bootloader: U-Boot 2021.01 (V2.2.0P2N19, Non-Secure Boot, 0x140 header + FIT + JFFS2)
  *
  * Dual-slot safety layout:
- *   Slot 0 (kernel1 @ 0x01a00000, 32 MiB): OpenWrt ("kernel" 5 MiB + "rootfs" 27 MiB)
- *     squashfs-split automatically creates a writable JFFS2 "rootfs_data" partition
- *     strictly past the packed image total_size (e.g. 0xce0000..0x2000000), so
- *     U-Boot's payload CRC32 over [0x140..total_size) stays immutable across reboots.
+ *   Slot 0 (kernel1 @ 0x01a00000, 32 MiB): OpenWrt ("kernel" 5 MiB + "ubi" 27 MiB)
+ *     The 0x140 container header's total_size/CRC32 covers ONLY the immutable
+ *     5 MiB "kernel" partition (with a JFFS2 marker block at 0x360000 so zxboot
+ *     succeeds). "ubi" holds a SquashFS "rootfs" volume and a writable UBIFS
+ *     "rootfs_data" volume, so runtime writes never invalidate U-Boot's CRC32.
  *   Slot 1 (kernel2 @ 0x03a00000, 32 MiB): Stock V2.2.0P2N3 (READ-ONLY rollback/GPON)
  *   osgi1  (@ 0x05a00000, 50 MiB): Kept unused (read-only) to avoid duplicate label.
  */
@@ -50,9 +51,9 @@
 		/*
 		 * Stock zxboot passes root=/dev/mtdblockX ro rootfstype=jffs2 mem=512M;.
 		 * Appending overrides both root= and rootfstype= (last param wins) so
-		 * OpenWrt mounts SquashFS rootfs (mtd7) reliably on every boot.
+		 * OpenWrt attaches the UBI container (mtd7) and mounts its SquashFS rootfs.
 		 */
-		bootargs-append = " root=/dev/mtdblock7 ro rootfstype=squashfs";
+		bootargs-append = " ubi.mtd=ubi,0,5 ubi.block=0,rootfs root=/dev/ubiblock0_0 ro rootfstype=squashfs";
 	};
 
 	memory@40000000 {
@@ -479,10 +480,9 @@
 			};
 
 			partition@1f00000 {
-				/* Slot 0 rear: OpenWrt SquashFS rootfs (mtd7) */
-				label = "rootfs";
+				/* Slot 0 rear: OpenWrt UBI container (mtd7: rootfs + rootfs_data) */
+				label = "ubi";
 				reg = <0x01f00000 0x01b00000>;
-				linux,rootfs;
 			};
 
 			partition@3a00000 {

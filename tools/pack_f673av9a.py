@@ -285,20 +285,28 @@ def cmd_pack(args: argparse.Namespace) -> int:
     marker = build_jffs2_marker(mkfs_jffs2)
 
     rootfs = open(args.rootfs, "rb").read()
-    if rootfs[:4] != SQUASHFS_MAGIC:
-        raise ValueError(f"Rootfs missing SquashFS magic 'hsqs': {rootfs[:4]!r}")
+    ubi_mode = getattr(args, "ubi", False)
+    if ubi_mode:
+        if rootfs[:4] != b"UBI#":
+            raise ValueError(f"UBI image missing 'UBI#' magic: {rootfs[:4]!r}")
+        header_total = KERNEL_REGION_SIZE
+        file_total = KERNEL_REGION_SIZE + align_up(len(rootfs), ERASE_BLOCK)
+    else:
+        if rootfs[:4] != SQUASHFS_MAGIC:
+            raise ValueError(f"Rootfs missing SquashFS magic 'hsqs': {rootfs[:4]!r}")
+        header_total = align_up(KERNEL_REGION_SIZE + len(rootfs), ERASE_BLOCK)
+        file_total = header_total
 
-    total_size = align_up(KERNEL_REGION_SIZE + len(rootfs), ERASE_BLOCK)
-    if total_size > SLOT_MAX_SIZE:
-        raise ValueError(f"Image size 0x{total_size:x} exceeds 32 MiB slot limit!")
+    if file_total > SLOT_MAX_SIZE:
+        raise ValueError(f"Image size 0x{file_total:x} exceeds 32 MiB slot limit!")
 
-    img = bytearray(b"\xFF" * total_size)
+    img = bytearray(b"\xFF" * file_total)
     img[HEADER_SIZE : HEADER_SIZE + len(fit)] = fit
     img[jffs_off : jffs_off + len(marker)] = marker
     img[KERNEL_REGION_SIZE : KERNEL_REGION_SIZE + len(rootfs)] = rootfs
 
-    payload_crc = crc32_u32(img[HEADER_SIZE:total_size])
-    hdr = build_header(total_size=total_size, payload_crc=payload_crc, build_date=args.build_date)
+    payload_crc = crc32_u32(img[HEADER_SIZE:header_total])
+    hdr = build_header(total_size=header_total, payload_crc=payload_crc, build_date=args.build_date)
     img[:HEADER_SIZE] = hdr
 
     with open(args.out, "wb") as f:
@@ -306,10 +314,11 @@ def cmd_pack(args: argparse.Namespace) -> int:
 
     if not verify_image(bytes(img), args.out):
         return 1
+    kind = "UBI" if ubi_mode else "SquashFS"
     print(
-        f"Packed F673AV9a Slot 0 image: FIT={len(fit)} B (0x140..0x{HEADER_SIZE+len(fit):x}), "
-        f"JFFS2_marker@0x{jffs_off:x}, rootfs={len(rootfs)} B @0x{KERNEL_REGION_SIZE:x}, "
-        f"total={total_size} B ({total_size / 1048576:.2f} MiB)"
+        f"Packed F673AV9a Slot 0 {kind} image: FIT={len(fit)} B (0x140..0x{HEADER_SIZE+len(fit):x}), "
+        f"JFFS2_marker@0x{jffs_off:x}, {kind}={len(rootfs)} B @0x{KERNEL_REGION_SIZE:x}, "
+        f"hdr_total=0x{header_total:x}, file_total={file_total} B ({file_total / 1048576:.2f} MiB)"
     )
     return 0
 
@@ -334,6 +343,7 @@ def main() -> int:
     p_pk.add_argument("--out-itb", default=None)
     p_pk.add_argument("--mkimage", default=None)
     p_pk.add_argument("--mkfs-jffs2", default=None)
+    p_pk.add_argument("--ubi", action="store_true", help="Pack kernel-only CRC header + UBI image at 0x500000")
     p_pk.add_argument("--build-date", default=None)
     p_pk.set_defaults(func=cmd_pack)
 

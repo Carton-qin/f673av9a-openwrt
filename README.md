@@ -6,10 +6,10 @@
 
 ## 最新 Release
 
-- **版本**：[`v2027.01.03-stage3e-gpon`](https://github.com/Carton-qin/f673av9a-openwrt/releases/tag/v2027.01.03-stage3e-gpon)
-- **文件**：`f673av9a-openwrt-stage3e-gpon-factory.bin`
-- **大小**：`24,248,320 B`（`0x1720000` / `23.12 MiB`）
-- **SHA-256**：`8e897929116f5d25b2ccee5c42bc1fcaeeb672ae0a747acf9c5ba43a84785c2f`
+- **版本**：[`v2027.01.03-stage3e-ubi`](https://github.com/Carton-qin/f673av9a-openwrt/releases/tag/v2027.01.03-stage3e-ubi)
+- **文件**：`f673av9a-openwrt-stage3e-ubi-factory.bin`
+- **大小**：`25,165,824 B`（`0x1800000` / `24.00 MiB`）
+- **SHA-256**：`76021da268ce6b9529500d1daad0b94e57aa4d60c63ebf23c34c4b8500cb78c2`
 - **包含特性与修复**：
   - 默认主题 **`luci-theme-design` v7.2**（Apache-2.0，来自 `fxfall/ZWRT`，保留 `bootstrap` 作备选），支持跟随系统 / 强制亮色 / 强制暗色切换及移动端底部导航栏；
   - 统一 **`网络 → PON 光口接入`** 界面（对齐 ZWRT 三标签页布局：`链路与光功率` / `自定义参数` / `诊断与备份`）；
@@ -116,7 +116,7 @@ reboot
 ## 硬件与功能状态（Slot 0 实机验证）
 
 - **SoC / 内存**：中兴微电子 `ZX279128S`（双核 Cortex-A9 @ 1 GHz，`2000.00 BogoMIPS`），512 MiB DDR3（预留 PP 与 `ramoops` 后可用约 468 MiB）
-- **闪存 / Overlay**：256 MiB 3.3V Micron SPI-NAND（`MT29F2G01ABAGDWB`，128 KiB 块），`rootfs_data` 可写 JFFS2 Overlay（约 `9.0 MiB`，内置补丁 `029`/`030` 支持片上 ECC 数据内 cleanmarker），`osgi1` 保持只读
+- **闪存 / Overlay（UBI）**：256 MiB 3.3V Micron SPI-NAND（`MT29F2G01ABAGDWB`，128 KiB 块）。Slot 0 已拆分为 `kernel`（`5 MiB` @ `0x01a00000`，`0x140` 头 CRC 仅覆盖此不可变区域）+ **`ubi`**（`27 MiB` @ `0x01f00000`，内含只读 SquashFS `rootfs` 卷与自动扩容的 UBIFS `rootfs_data` 卷，`ubi.mtd=ubi,0,5` 优化坏块预留至 `10` PEB），`osgi1` 保持只读
 - **引导 / 软重启**：`U-Boot 2021.01`（非安全启动，`CMCC_K419` `0x140` 头 + FIT `conf@128s`），`syscon-reboot`（`crm1` 偏移 `0x44`）正常
 - **以太网**：4× 内置千兆 PHY（`MDIO 0x0a..0x0d`），外壳 `LAN1`–`LAN4` 与系统 `lan1`–`lan4` 及 LED 1:1 对齐
 - **无线 Wi-Fi**：
